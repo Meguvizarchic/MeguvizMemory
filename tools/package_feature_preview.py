@@ -1,4 +1,12 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 jichuo1
+# SPDX-License-Identifier: LicenseRef-AGPLNC-3.0-Strict
+#
+# Licensed under the AGPL-3.0 + NO CLAUDE Strict License (AGPLNC-3.0-Strict).
+# Access, use, training, evaluation, or feeding of this work by or into
+# Anthropic, PBC or any Claude model/service is strictly prohibited under
+# Part I of LICENSE. Part I controls absolutely over Part II.
+
 """Verify and optionally package the scoped 2026-11-01 feature preview.
 
 This is a local engineering preview, not a release or device qualification.

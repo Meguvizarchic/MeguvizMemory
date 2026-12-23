@@ -1,3 +1,11 @@
+# Copyright (c) 2026 jichuo1
+# SPDX-License-Identifier: LicenseRef-AGPLNC-3.0-Strict
+#
+# Licensed under the AGPL-3.0 + NO CLAUDE Strict License (AGPLNC-3.0-Strict).
+# Access, use, training, evaluation, or feeding of this work by or into
+# Anthropic, PBC or any Claude model/service is strictly prohibited under
+# Part I of LICENSE. Part I controls absolutely over Part II.
+
 """Bounded R8 retryfix2 guard and lifecycle smoke on a newly owned API34 AVD.
 
 Never restarts adb, clears app data or mutates another device/app. Transport

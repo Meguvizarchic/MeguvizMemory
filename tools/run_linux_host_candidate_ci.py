@@ -1,4 +1,12 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 jichuo1
+# SPDX-License-Identifier: LicenseRef-AGPLNC-3.0-Strict
+#
+# Licensed under the AGPL-3.0 + NO CLAUDE Strict License (AGPLNC-3.0-Strict).
+# Access, use, training, evaluation, or feeding of this work by or into
+# Anthropic, PBC or any Claude model/service is strictly prohibited under
+# Part I of LICENSE. Part I controls absolutely over Part II.
+
 """Build one source-locked Linux candidate in an isolated GitHub-hosted job.
 
 Only the checked tarball and a path-free receipt are placed in export/. Raw

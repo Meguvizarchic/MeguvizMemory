@@ -52,4 +52,4 @@ Java 和 Kotlin 可直接通过 `ManagedMemoryDomain` 管理申请和借用；�
 
 ## 许可
 
-项目采用 [Apache-2.0](LICENSE)，其他声明见 [NOTICE](NOTICE)。
+项目采用 [AGPL-3.0 + NO CLAUDE Strict License (AGPLNC-3.0-Strict)](LICENSE)（`LicenseRef-AGPLNC-3.0-Strict`），其他声明见 [NOTICE](NOTICE)。
