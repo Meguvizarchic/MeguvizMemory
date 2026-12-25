@@ -186,7 +186,7 @@ publishing {
                 name = "MeguvizMemory Android"
                 description = "Explicit CPU memory domains, bounded Arena and ownership/borrow leases with Android JNI adapters."
                 url = "https://github.com/Meguvizarchic/MeguvizMemory"
-                licenses { license { name = "AGPL-3.0 + NO CLAUDE Strict License (AGPLNC-3.0-Strict)"; url = "https://github.com/Meguvizarchic/MeguvizMemory/blob/main/LICENSE"; distribution = "repo" } }
+                licenses { license { name = "AGPL-3.0 + NO CLAUDE Strict License (AGPLNC-3.0-Strict)"; url = "https://github.com/Meguvizarchic/MeguvizMemory/blob/main/LICENSE"; distribution = "repo" }; license { name = "Apache 2.0-NC License"; url = "https://github.com/Meguvizarchic/MeguvizMemory/blob/main/LICENSE-APACHENC"; distribution = "repo" } }
                 developers { developer { id = "jichuo1"; name = "jichuo1"; url = "https://github.com/jichuo1" } }
                 scm {
                     url = "https://github.com/Meguvizarchic/MeguvizMemory"
