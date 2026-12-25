@@ -17,4 +17,4 @@ Third-party components and references
      and ABI contracts. Their source, binaries, and data are not copied into
      this repository; no external parser closure is distributed with Memory.
 
-Dual-license option (2026-12-25): This project is alternatively available under the Apache 2.0-NC License (SPDX: LicenseRef-Apache-2.0-NC, see LICENSE-APACHENC). Combined SPDX: LicenseRef-AGPLNC-3.0-Strict OR LicenseRef-Apache-2.0-NC. Third-party upstream notices remain unchanged.
+Dual-license option: This project is alternatively available under the Apache 2.0-NC License (SPDX: LicenseRef-Apache-2.0-NC, see LICENSE-APACHENC). Combined SPDX: LicenseRef-AGPLNC-3.0-Strict OR LicenseRef-Apache-2.0-NC. Third-party upstream notices remain unchanged.
