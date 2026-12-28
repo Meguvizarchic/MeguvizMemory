@@ -252,19 +252,25 @@ static mgmem_status map_ahb(mgmem_domain *domain, MgcLease *lease, uint64_t exte
             external.release_checked = release_mapping;
             external.managing_runtime_origin = mgmem_runtime_origin_v1();
             result = mgmem_import_external_checked_v1(domain, &external, out);
-            if (result == MGMEM_OK) {
-                *layout = {external.capacity_bytes, info.capacity_bytes, stride, desc.width, desc.height};
-            }
         }
     }
     if (!state->transferred.load(std::memory_order_acquire)) {
+        *out = {};
+        *layout = {};
         if (!finish(state)) {
             *error_stage = state->error_stage.load(std::memory_order_acquire);
             *error_status = state->error_status.load(std::memory_order_acquire);
             *recovery = state;
             return MGMEM_PROVIDER_ERROR;
         }
+        if (result == MGMEM_OK) result = MGMEM_PROVIDER_ERROR;
     } else {
+        if (result == MGMEM_OK) {
+            *layout = {stride * desc.height, info.capacity_bytes, stride, desc.width, desc.height};
+        } else {
+            *out = {};
+            *layout = {};
+        }
         const auto stage = state->error_stage.load(std::memory_order_acquire);
         if (stage != MGMEM_AHB_STAGE_NONE) {
             *error_stage = stage;

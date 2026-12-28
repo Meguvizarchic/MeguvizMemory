@@ -94,12 +94,15 @@ extern "C" void glTexSubImage2D(GLenum target, GLint level, GLint x, GLint y,
     CHECK(format == GL_RGBA && type == GL_UNSIGNED_BYTE && texture == 99);
     CHECK(!unpack_buffer && !skip_rows && !skip_pixels && active == 0x84C3);
     CHECK(alignment == 1 || alignment == 2 || alignment == 4 || alignment == 8);
-    CHECK(reinterpret_cast<uintptr_t>(data) % alignment == 0);
+    const auto align_u = static_cast<size_t>(alignment);
+    CHECK(reinterpret_cast<uintptr_t>(data) % static_cast<uintptr_t>(align_u) == 0);
     const size_t row_bytes = 4 * static_cast<size_t>(row_length ? row_length : width);
-    const size_t step = (row_bytes + alignment - 1) / alignment * alignment;
+    const size_t step = (row_bytes + align_u - 1) / align_u * align_u;
     CHECK(data && step == source_row_bytes);
-    for (int row = 0; row < height; ++row)
-        std::memcpy(pixels + row * 16, static_cast<const unsigned char *>(data) + row * step, 16);
+    for (int row = 0; row < height; ++row) {
+        const auto row_u = static_cast<size_t>(row);
+        std::memcpy(pixels + row_u * 16, static_cast<const unsigned char *>(data) + row_u * step, 16);
+    }
     events += 'U';
     if (mode == Mode::oom_after_error) { errors.push_back(GL_INVALID_OPERATION); errors.push_back(GL_OUT_OF_MEMORY); }
     if (mode == Mode::lost_after_error) { errors.push_back(GL_INVALID_OPERATION); errors.push_back(GL_CONTEXT_LOST); }

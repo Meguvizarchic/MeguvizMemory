@@ -247,6 +247,9 @@ class NativePressureRoundTests(unittest.TestCase):
 
     def test_build_source_drift_rejected(self):
         sources = runner.source_files()
+        self.assertIn('_android_probe_common.py', sources)
+        self.assertIn('_android_round_common.py', sources)
+        self.assertIn('armeabi-v7a', runner.common.SUPPORTED_ABIS)
         built = {'source_sha256': {name: runner.digest(path) for name, path in sources.items()}}
         self.assertEqual(runner.verify_build_sources(built), sources)
         built['source_sha256']['AndroidManifest.xml'] = '0' * 64

@@ -41,12 +41,44 @@ JAVA_BASE = 'adapters/android/java/io/github/jichuo1/meguviz/memory/android/'
 JAVA_PREFIX = 'Java_io_github_jichuo1_meguviz_memory_android_'
 REQUIRED_JAVA = ('NativeMemoryLease', 'NativePressureBackend', 'ManagedMemoryDomain',
                  'ManagedPressureBackend', 'MemoryPressureAdapter', 'ProcessMemoryObservation')
+CORE_LICENSE_FILES = ('LICENSE', 'LICENSE-APACHENC', 'NOTICE')
 README = b'''# MeguvizMemory Android engineering candidate\n\nThree independently built single-ABI AARs and native SDKs share the source\nsnapshot identified by SOURCE.json. These are engineering artifacts, not a\nformal release. The SDK and AAR for each ABI contain the same shared core.\nNo APK, DEX, signing key, raw build log, or original binary is included.\n\nStatic checks and bounded privacy scans do not prove behavior, complete build\nprovenance, or absence of all secrets. Android ART, R8 runtime, real devices,\n16 KiB loading, MTE, performance, energy and BIL integration are not qualified.\n'''
 
 
 def require(value, reason):
     if not value:
         raise ValueError(reason)
+
+
+def parse_readobj_section_data(block):
+    body = re.search(r'(?ms)^    SectionData \(\n(.*?)^    \)', block)
+    pieces = ([''.join(re.findall(r'\b[0-9A-F]{2,8}\b', line.split('|')[0].split(':', 1)[1]))
+               for line in body.group(1).splitlines() if ':' in line] if body else [])
+    return bytes.fromhex(''.join(pieces))
+
+
+def load_private_markers(path, build_root):
+    private = path.resolve(strict=True)
+    require(private.is_relative_to(build_root) and private.is_file() and not path.is_symlink(),
+            'private_markers_outside_build')
+    markers = [line.strip().lower() for line in private.read_text(encoding='utf-8-sig').splitlines() if line.strip()]
+    require(markers and all(len(marker) >= 3 for marker in markers), 'invalid_private_markers')
+    return markers
+
+
+def format_safe_reason(error):
+    reason = str(error)
+    return reason if re.fullmatch(r'[A-Za-z0-9_-]{1,100}', reason) else type(error).__name__
+
+
+def llvm_executable(directory, name, missing_reason='toolchain_file_missing'):
+    path = directory / (name + ('.exe' if os.name == 'nt' else ''))
+    require(path.is_file(), missing_reason)
+    # LLVM multicall binaries select their mode from argv[0].  In particular,
+    # llvm-strip can be a symlink to llvm-objcopy; resolving that link before
+    # execution changes its mode and makes strip's -o option invalid.
+    # file_identity still follows the link when checking tool bytes.
+    return path
 
 
 def sha(data):
@@ -348,10 +380,7 @@ def static_contract(readobj, nm, ar, path, work, operations, label):
         name = match.group(1)
         if 'SHF_ALLOC' not in block and name != '.ARM.attributes': continue
         size = int(re.search(r'(?m)^    Size: (\d+)', block).group(1))
-        body = re.search(r'(?ms)^    SectionData \(\n(.*?)^    \)', block)
-        pieces = [''.join(re.findall(r'\b[0-9A-F]{2,8}\b', line.split('|')[0].split(':', 1)[1]))
-                  for line in body.group(1).splitlines() if ':' in line] if body else []
-        payload = bytes.fromhex(''.join(pieces))
+        payload = parse_readobj_section_data(block)
         typ = re.search(r'(?m)^    Type: (\S+)', block).group(1)
         validate_static_section_payload(typ, size, payload)
         flags = re.search(r'(?m)^    Flags \[ \((0x[0-9A-Fa-f]+)\)', block).group(1)
@@ -607,7 +636,7 @@ def toolchain(args):
               'android_jar': args.android_jar.resolve(strict=True),
               'android_toolchain': (ndk / 'build/cmake/android.toolchain.cmake').resolve(strict=True)}
     for name in ('llvm-strip', 'llvm-readelf', 'llvm-readobj', 'llvm-nm', 'llvm-ar', 'clang++', 'ld.lld'):
-        values[name] = (llvm / (name + suffix)).resolve(strict=True)
+        values[name] = llvm_executable(llvm, name, 'toolchain_file_missing')
     require(all(path.is_file() for path in values.values()), 'toolchain_file_missing')
     return values
 
@@ -923,10 +952,7 @@ def main():
     build_root = workspace_directory('build')
     work = fresh_work_directory(args.work_dir, build_root)
     require(not source_root.is_relative_to(work) and not work.is_relative_to(source_root), 'work_overlaps_source')
-    private = args.private_identifiers_file.resolve(strict=True)
-    require(private.is_relative_to(build_root) and private.is_file() and not args.private_identifiers_file.is_symlink(), 'private_markers_outside_build')
-    markers = [line.strip().lower() for line in private.read_text(encoding='utf-8-sig').splitlines() if line.strip()]
-    require(markers and all(len(marker) >= 3 for marker in markers), 'invalid_private_markers')
+    markers = load_private_markers(args.private_identifiers_file, build_root)
     dist = workspace_directory('dist')
     out = fresh_output_path(args.output, dist, '.zip', 'output_not_fresh_dist_zip')
     work.mkdir(parents=True, exist_ok=False)
@@ -952,8 +978,7 @@ def main():
                           'sha256': sha(package), 'profiles': sorted(ABIS), 'device_executed': False}))
         return 0
     except BaseException as error:
-        reason = str(error)
-        if not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', reason): reason = type(error).__name__
+        reason = format_safe_reason(error)
         status.write_bytes(json_bytes({'state': 'FAILED', 'reason': reason, 'output_written': out.exists()}))
         print(json.dumps({'state': 'FAILED', 'reason': reason, 'work_preserved': True}), file=sys.stderr)
         return 2
@@ -963,7 +988,6 @@ if __name__ == '__main__':
     try:
         raise SystemExit(main())
     except Exception as error:
-        reason = str(error)
-        if not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', reason): reason = type(error).__name__
+        reason = format_safe_reason(error)
         print(json.dumps({'state': 'PREFLIGHT_FAILED', 'reason': reason, 'work_preserved': False}), file=sys.stderr)
         raise SystemExit(2)

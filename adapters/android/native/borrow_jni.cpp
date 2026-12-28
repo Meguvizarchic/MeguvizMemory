@@ -13,7 +13,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
-#include <map>
+#include "jni_handle_map.hpp"
 #include <memory>
 #include <mutex>
 #include <new>
@@ -37,9 +37,8 @@ struct Entry {
 };
 
 struct BorrowRegistry {
-    std::mutex mutex;
-    std::map<u64, std::shared_ptr<Entry>> entries;
-    u64 next_token = 1;
+    mgmem_jni_detail::ShardedHandleMap<std::shared_ptr<Entry>, 32> entries{
+        max_registrations, max_token};
 };
 
 // Registry and quarantined records deliberately survive until process exit.
@@ -97,17 +96,11 @@ mgmem_status write_small_array(JNIEnv *env, jbyteArray array, jint offset, jint 
 }
 
 std::shared_ptr<Entry> lookup(u64 token) {
-    auto &r = borrow_registry();
-    std::lock_guard<std::mutex> lock(r.mutex);
-    const auto found = r.entries.find(token);
-    return found == r.entries.end() ? nullptr : found->second;
+    return borrow_registry().entries.find(token);
 }
 
 void erase(u64 token, const std::shared_ptr<Entry> &entry) {
-    auto &r = borrow_registry();
-    std::lock_guard<std::mutex> lock(r.mutex);
-    const auto found = r.entries.find(token);
-    if (found != r.entries.end() && found->second == entry) r.entries.erase(found);
+    borrow_registry().entries.erase_matching(token, entry);
 }
 
 /* No adapter mutex is held while invoking the core or foreign callbacks. An
@@ -160,14 +153,13 @@ extern "C" MGMEM_ANDROID_JNI_API mgmem_status mgmem_android_borrow_register_v1(
         entry->domain = domain;
         entry->lifetime = saved_lifetime;
         entry->access = access;
-        u64 token;
+        u64 token = 0;
         {
-            auto &r = borrow_registry();
-            std::lock_guard<std::mutex> lock(r.mutex);
-            if (r.entries.size() >= max_registrations) return MGMEM_OUT_OF_MEMORY;
-            if (r.next_token > max_token) return MGMEM_OVERFLOW;
-            token = r.next_token++;
-            r.entries.emplace(token, entry); // Reserve all publication metadata first.
+            const auto inserted = borrow_registry().entries.insert_next(entry, token);
+            if (inserted == mgmem_jni_detail::InsertStatus::AtCapacity) return MGMEM_OUT_OF_MEMORY;
+            if (inserted == mgmem_jni_detail::InsertStatus::IdOverflow) return MGMEM_OVERFLOW;
+            if (inserted == mgmem_jni_detail::InsertStatus::OutOfMemory) return MGMEM_OUT_OF_MEMORY;
+            if (inserted != mgmem_jni_detail::InsertStatus::Ok) return MGMEM_PROVIDER_ERROR;
         }
         try {
             saved_lifetime.retain(saved_lifetime.context);
@@ -256,14 +248,14 @@ extern "C" JNIEXPORT jint JNICALL JNI_NAME(nativeCopy)(JNIEnv *env, jclass, jlon
         if (!reservation.admitted()) return MGMEM_OUT_OF_BUDGET;
         // Copy through staging so a JNI exception cannot modify the lease.
         if (size <= inline_staging_bytes)
-            return write_small_array(env, array, array_offset, count, bytes);
+            return static_cast<jint>(write_small_array(env, array, array_offset, count, bytes));
 #if defined(MGMEM_BORROW_TESTING)
         if (fail_next_staging_allocation.exchange(false, std::memory_order_relaxed))
             return MGMEM_OUT_OF_MEMORY;
 #endif
         std::unique_ptr<jbyte[]> staging(new (std::nothrow) jbyte[size]);
         if (!staging) return MGMEM_OUT_OF_MEMORY;
-        return commit_array_write(env, array, array_offset, count, staging.get(), bytes);
+        return static_cast<jint>(commit_array_write(env, array, array_offset, count, staging.get(), bytes));
     } catch (...) { return MGMEM_PROVIDER_ERROR; }
 }
 
@@ -304,7 +296,7 @@ extern "C" JNIEXPORT jint JNICALL JNI_NAME(nativeTransfer)(JNIEnv *, jclass,
 }
 
 extern "C" JNIEXPORT jint JNICALL JNI_NAME(nativeClose)(JNIEnv *, jclass, jlong token) {
-    try { return token > 0 ? close_registration(static_cast<u64>(token), true) : MGMEM_INVALID_ARGUMENT; }
+    try { return static_cast<jint>(token > 0 ? close_registration(static_cast<u64>(token), true) : MGMEM_INVALID_ARGUMENT); }
     catch (...) { return MGMEM_PROVIDER_ERROR; }
 }
 

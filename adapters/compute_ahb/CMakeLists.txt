@@ -8,11 +8,16 @@ find_package(MeguvizCompute CONFIG REQUIRED)
 
 if(ANDROID)
   # CMAKE_SYSTEM_VERSION can be "1" with the NDK's legacy toolchain.
+  unset(_mgmem_ahb_api)
   if(ANDROID_PLATFORM MATCHES "([0-9]+)$")
-    if(CMAKE_MATCH_1 LESS 26)
-      message(FATAL_ERROR "AHardwareBuffer requires Android API 26 or newer")
-    endif()
+    set(_mgmem_ahb_api "${CMAKE_MATCH_1}")
+  elseif(DEFINED ANDROID_NATIVE_API_LEVEL AND ANDROID_NATIVE_API_LEVEL MATCHES "([0-9]+)$")
+    set(_mgmem_ahb_api "${CMAKE_MATCH_1}")
   endif()
+  if(DEFINED _mgmem_ahb_api AND _mgmem_ahb_api LESS 26)
+    message(FATAL_ERROR "AHardwareBuffer requires Android API 26 or newer")
+  endif()
+  unset(_mgmem_ahb_api)
   include(CheckCXXSourceCompiles)
   set(_ahb_saved_libraries "${CMAKE_REQUIRED_LIBRARIES}")
   set(CMAKE_REQUIRED_LIBRARIES MeguvizMemory::mgmem MeguvizCompute::core android)
@@ -20,7 +25,7 @@ if(ANDROID)
   check_cxx_source_compiles("#include <mgmem/mgmem.h>
 #include <meguviz/compute_android.h>
 int main() { int fd = -1; AHardwareBuffer *buffer = nullptr; MgcLeaseInfo info{}; return
-  (int)mgmem_import_external_checked_v1(nullptr, nullptr, nullptr) + mgc_lease_info(nullptr, &info) +
+  static_cast<int>(mgmem_import_external_checked_v1(nullptr, nullptr, nullptr)) + mgc_lease_info(nullptr, &info) +
   mgc_android_get_buffer(nullptr, &buffer) + mgc_android_release_to_external(nullptr, &fd) +
   mgc_android_set_acquire_fence(nullptr, fd); }" _ahb_dependencies_usable)
   set(CMAKE_REQUIRED_LIBRARIES "${_ahb_saved_libraries}")
@@ -37,7 +42,7 @@ int main() { int fd = -1; AHardwareBuffer *buffer = nullptr; MgcLeaseInfo info{}
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
   target_link_libraries(mgmem_ahb_read_bridge PUBLIC MeguvizMemory::mgmem MeguvizCompute::core android)
-  set_target_properties(mgmem_ahb_read_bridge PROPERTIES EXPORT_NAME read_bridge CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON)
+  set_target_properties(mgmem_ahb_read_bridge PROPERTIES EXPORT_NAME read_bridge CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON VISIBILITY_INLINES_HIDDEN ON)
   add_library(MeguvizMemoryAhbReadBridge::read_bridge ALIAS mgmem_ahb_read_bridge)
   install(TARGETS mgmem_ahb_read_bridge EXPORT MeguvizMemoryAhbReadBridgeTargets ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
   install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
@@ -51,6 +56,13 @@ int main() { int fd = -1; AHardwareBuffer *buffer = nullptr; MgcLeaseInfo info{}
   install(FILES ${CMAKE_CURRENT_BINARY_DIR}/MeguvizMemoryAhbReadBridgeConfig.cmake
     ${CMAKE_CURRENT_BINARY_DIR}/MeguvizMemoryAhbReadBridgeConfigVersion.cmake
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/MeguvizMemoryAhbReadBridge)
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../LICENSE")
+    install(FILES
+      "${CMAKE_CURRENT_SOURCE_DIR}/../../LICENSE"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../../LICENSE-APACHENC"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../../NOTICE"
+      DESTINATION ${CMAKE_INSTALL_DATADIR}/MeguvizMemoryAhbReadBridge/licenses)
+  endif()
 else()
   enable_testing()
   enable_language(C)

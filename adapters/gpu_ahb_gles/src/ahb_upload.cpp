@@ -106,6 +106,16 @@ extern "C" mgmem_ahb_upload_result mgmem_ahb_upload_submit(const mgmem_ahb_uploa
         result.pending = p; result.phase = p->phase;
         return result;
     }
+    if (!r.view.data || r.view.length < d->length ||
+        r.view.width != d->width || r.view.height != d->height) {
+        result.status = MGMEM_UNSUPPORTED;
+        const auto cancelled = cancel_before_submit(p, &result.compute_status);
+        if (cancelled != MGMEM_OK) {
+            if (p->phase == MGMEM_UPLOAD_QUARANTINED) result.status = MGMEM_PROVIDER_ERROR;
+            result.pending = p; result.phase = p->phase;
+        }
+        return result;
+    }
     const int ready = mgmem_upload_platform_wait(r.view.ready_fd, d->ready_timeout_ms);
     if (ready < 0 || ready == 2) {
         /* A terminal error or unverifiable input fence cannot be returned to a
@@ -116,9 +126,8 @@ extern "C" mgmem_ahb_upload_result mgmem_ahb_upload_submit(const mgmem_ahb_uploa
         result.pending = p; result.phase = p->phase;
         return result;
     }
-    if (ready || !r.view.data || r.view.length < d->length ||
-        r.view.width != d->width || r.view.height != d->height) {
-        result.status = ready == 1 ? MGMEM_TIMEOUT : MGMEM_UNSUPPORTED;
+    if (ready) {
+        result.status = MGMEM_TIMEOUT;
         const auto cancelled = cancel_before_submit(p, &result.compute_status);
         if (cancelled != MGMEM_OK) {
             if (p->phase == MGMEM_UPLOAD_QUARANTINED) result.status = MGMEM_PROVIDER_ERROR;

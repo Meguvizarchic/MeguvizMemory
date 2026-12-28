@@ -1,6 +1,6 @@
 # DEX reader V2 流式记录器
 
-这是独立诊断构建，不更改 V1 目标、轨迹格式或既有回执。`prepare_stream_paired.py` 只接受固定字节身份的 `consumers/dex/paired_v2.cpp`，在新建的私有 `build/` 目录生成单独源码；`verify_prepared` 会重新生成并核对源码、输入组件和成员集合。Dex 源码仍须由已有 `prepare_consumer.py` 从固定锁生成 baseline/traced 两份隔离副本；其专用 LEB 命名空间不改变其他翻译单元。
+这是独立诊断构建，不更改 V1 目标、轨迹格式或既有回执。`prepare_stream_paired.py` 只接受固定字节身份的 `consumers/dex/paired_v2.cpp`，在新建的私有 `build/` 目录生成单独源码；`verify_prepared` 会重新生成并核对源码、输入组件和成员集合。Dex 源码仍须由已有 `consumers/dex_trace/prepare_consumer.py` 从固定锁生成 baseline/traced 两份隔离副本；其专用 LEB 命名空间不改变其他翻译单元。
 
 V2 的 traced 程序仅在 `dmg_snapshot_open_borrowed` 的调用线程记录已选元数据 reader 字节读取，不覆盖 SHA、查询、decoder、其他线程、机器指令或硬件访问。`corrupt-input` 的 header 摘要对应首字节置零后的实际输入；未受理的 lease/预算路径可有零个事件。诊断插桩、写入和预分配都会改变工作量，不可用其耗时或普通复制/借用差异宣称 Memory 净收益。
 

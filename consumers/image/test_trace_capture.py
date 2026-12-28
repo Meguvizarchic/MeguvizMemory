@@ -17,7 +17,9 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
+import tempfile
 
 
 OPS = {'DOMAIN', 'ALLOC', 'ACQUIRE', 'ACQUIRE_BUSY', 'RELEASE_LEASE', 'RELEASE_OWNER',
@@ -151,8 +153,41 @@ def main():
         assert code != 0 and result['trace_status'] == 'INCOMPLETE'
         assert link_target.read_bytes() == b'preserve symlink target' and link.is_symlink()
         link_test = 'PASS'
+    contract_probe = 'SKIPPED_WINDOWS' if os.name == 'nt' else 'SKIPPED_NO_HOST_CXX'
+    compiler = None if os.name == 'nt' else next((c for c in ('g++', 'clang++') if shutil.which(c)), None)
+    if compiler is not None:
+        with tempfile.TemporaryDirectory(prefix='mgmem-trace-contract-') as tmp:
+            tmp_dir = Path(tmp)
+            src = tmp_dir / 'probe.cpp'
+            exe = tmp_dir / 'probe'
+            src.write_text(
+                '#include "trace_contract.hpp"\n'
+                '#include <cstdio>\n'
+                'int main() {\n'
+                '  std::filesystem::path base = ' + json.dumps(tmp_dir.as_posix()) + ';\n'
+                '  if (!image_trace::write_output_exclusive(base / "empty.bin", "HDR\\n", nullptr, 0)) return 1;\n'
+                '  if (image_trace::write_output_exclusive(base / "bad.bin", "HDR\\n", nullptr, 4)) return 2;\n'
+                '  image_trace::Capture cap(base / "cap", 8, 1, 1, 1, "arena", "full", false, std::string(64, \'a\'));\n'
+                '  cap.record(\'M\', "DOMAIN", 0, 0, 1);\n'
+                '  if (!cap.finish(true, 1, 1, 1)) return 3;\n'
+                '  cap.record(\'M\', "DOMAIN", 0, 0, 1);\n'
+                '  cap.record(\'M\', nullptr, 0, 0, 1);\n'
+                '  if (cap.complete()) return 4;\n'
+                '  if (cap.finish(true, 1, 1, 1)) return 5;\n'
+                '  return 0;\n'
+                '}\n',
+                encoding='utf-8',
+            )
+            inc = str(Path(__file__).resolve().parent)
+            comp = subprocess.run([compiler, '-std=c++17', '-Wall', '-Wextra', '-Wpedantic', '-Werror',
+                                   '-I', inc, str(src), '-o', str(exe)],
+                                  capture_output=True, text=True, check=False)
+            assert comp.returncode == 0, comp.stderr
+            run_p = subprocess.run([str(exe)], capture_output=True, text=True, check=False)
+            assert run_p.returncode == 0, (run_p.returncode, run_p.stderr)
+            contract_probe = 'PASS'
     print(json.dumps({'state': 'PASS_HOST_CAPTURE_CONTRACT', 'positive': len(counts), 'negative': 4,
-                      'symlink_rejection': link_test,
+                      'symlink_rejection': link_test, 'contract_probe': contract_probe,
                       'fixture': 'SYNTHETIC_INPUT_REAL_IMAGE_ALGORITHM',
                       'device': 'NOT_RUN', 'performance': 'NOT_MEASURED'}))
 

@@ -16,6 +16,8 @@ public class HostProbe {
         if(Instrumentation.result==null)throw new AssertionError("missing report");
         String report=Instrumentation.result.getString("report_json");
         if(report==null)throw new AssertionError("missing report JSON");
+        if(Instrumentation.code==0 && !report.contains("\"checks\":74"))
+            throw new AssertionError("unexpected borrow probe checks: "+report);
         System.out.println("INSTRUMENTATION_RESULT: report_json="+report);
         System.out.println("INSTRUMENTATION_CODE: "+Instrumentation.code);
     }

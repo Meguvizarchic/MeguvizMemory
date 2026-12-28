@@ -18,6 +18,6 @@ public final class HostProbe {
         if (Instrumentation.result == null) { System.out.println("{\"host_status\":\"NO_REPORT\"}"); System.exit(1); }
         String report = Instrumentation.result.getString("report_json");
         System.out.println(report == null ? "{\"host_status\":\"NO_REPORT\"}" : report);
-        if (Instrumentation.code != 0) System.exit(1);
+        if (Instrumentation.code != 0 || report == null || !report.contains("\"status\":\"PASS\"")) System.exit(1);
     }
 }

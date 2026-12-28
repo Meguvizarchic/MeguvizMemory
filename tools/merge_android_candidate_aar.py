@@ -106,30 +106,33 @@ def publish_no_replace(pending, output):
     if os.name == 'nt':
         os.rename(pending, output)  # Windows rename atomically rejects an existing destination.
         return
-    try:
-        os.link(pending, output)  # Atomic no-replace publication on the same filesystem.
-        pending.unlink()
-        return
-    except OSError as error:
-        if error.errno not in (errno.EPERM, errno.EOPNOTSUPP) or not sys.platform.startswith('linux'):
-            raise
-    libc = ctypes.CDLL(None, use_errno=True)
-    rename = getattr(libc, 'renameat2', None)
-    require(rename is not None, 'atomic_noreplace_unsupported')
-    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
-    rename.restype = ctypes.c_int
-    if rename(-100, os.fsencode(pending), -100, os.fsencode(output), 1) != 0:
-        err = ctypes.get_errno()
-        raise OSError(err, os.strerror(err))
+    if sys.platform.startswith('linux'):
+        libc = ctypes.CDLL(None, use_errno=True)
+        rename = getattr(libc, 'renameat2', None)
+        if rename is not None:
+            rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+            rename.restype = ctypes.c_int
+            if rename(-100, os.fsencode(pending), -100, os.fsencode(output), 1) == 0:
+                return
+            err = ctypes.get_errno()
+            if err not in (errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP):
+                raise OSError(err, os.strerror(err))
+    os.link(pending, output)  # Atomic no-replace publication on the same filesystem.
+    pending.unlink()
 
 
 def merge(candidate, expected_sha, output):
     require(re.fullmatch(r'[0-9a-f]{64}', expected_sha) is not None, 'invalid_candidate_sha256')
-    with Path(candidate).open('rb') as stream: data = stream.read(MAX_ARCHIVE + 1)
+    candidate_path = Path(candidate)
+    require(not candidate_path.is_symlink(), 'candidate_symlink_rejected')
+    with candidate_path.open('rb') as stream: data = stream.read(MAX_ARCHIVE + 1)
     require(len(data) <= MAX_ARCHIVE and sha(data) == expected_sha, 'candidate_identity_mismatch')
     output = Path(output).absolute()
-    require(output.suffix == '.aar' and output.parent.resolve() == (ROOT / 'dist').resolve(), 'output_must_be_dist_aar')
-    require(output.parent.resolve().is_relative_to(ROOT.resolve()), 'output_must_remain_in_workspace')
+    parent = output.parent.resolve()
+    require(output.suffix == '.aar' and
+            (parent == (ROOT / 'dist').resolve() or parent.is_relative_to((ROOT / 'build').resolve())),
+            'output_must_be_dist_or_build_aar')
+    require(parent.is_relative_to(ROOT.resolve()), 'output_must_remain_in_workspace')
     require(not os.path.lexists(output), 'output_already_exists')
     selected = members(data)
     output.parent.mkdir(parents=True, exist_ok=True)

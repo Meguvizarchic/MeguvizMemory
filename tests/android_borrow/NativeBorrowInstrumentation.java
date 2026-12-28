@@ -11,6 +11,8 @@ package io.github.jichuo1.meguviz.memory.android;
 import android.app.Instrumentation;
 import android.os.Bundle;
 import android.os.Looper;
+import java.nio.ByteBuffer;
+import java.nio.ReadOnlyBufferException;
 import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -42,7 +44,7 @@ public final class NativeBorrowInstrumentation extends Instrumentation {
     }
     @Override public void onCreate(Bundle arguments) {super.onCreate(arguments);start();}
 
-    private void runCase(boolean writable) {
+    private void runCase(boolean writable) throws Exception {
         NativeMemoryLease lease=null;
         try {
             long token=nativeCreate(writable);
@@ -70,6 +72,25 @@ public final class NativeBorrowInstrumentation extends Instrumentation {
             } else {
                 rejected(()->active.write(0,new byte[1],0,1),IllegalStateException.class,"read only");
             }
+            final ByteBuffer[] escaped=new ByteBuffer[1];
+            lease.withDirectBuffer(4,8,buf->{
+                escaped[0]=buf;
+                check(buf.isDirect() && buf.capacity()==8 && buf.remaining()==8 &&
+                    buf.isReadOnly()==!writable,"direct buffer view contract");
+                if(writable) {
+                    check(buf.get(1)==1 && buf.get(4)==4,"direct buffer sees prior write");
+                    buf.put(1,(byte)0x2a);
+                } else {
+                    check(buf.get(0)==(byte)0x5a && buf.get(7)==(byte)0x5a,"direct buffer read bytes");
+                    rejected(()->buf.put(0,(byte)1),ReadOnlyBufferException.class,"direct buffer read only");
+                }
+                rejected(active::close,IllegalStateException.class,"close inside direct buffer callback");
+            });
+            check(escaped[0]!=null && escaped[0].limit()==0,"direct buffer revoked after callback");
+            if(writable) {
+                byte[] directRead=new byte[1];lease.read(5,directRead,0,1);
+                check(directRead[0]==(byte)0x2a,"direct buffer write visible via read");
+            }
             rejected(()->active.read(Long.MAX_VALUE,new byte[1],0,1),IndexOutOfBoundsException.class,"lease bounds");
             rejected(()->active.read(0,new byte[1],Integer.MAX_VALUE,1),IndexOutOfBoundsException.class,"array bounds");
             lease.read(16,read,16,0);
@@ -77,6 +98,8 @@ public final class NativeBorrowInstrumentation extends Instrumentation {
             check(lease.closeState()==NativeMemoryLease.CLOSE_RELEASED &&
                 lease.closeFailureStatus()==NativeMemoryLease.CLOSE_FAILURE_UNKNOWN,"released close state");
             rejected(()->active.read(0,new byte[1],0,1),IllegalStateException.class,"closed lease");
+            rejected(()->{try {active.withDirectBuffer(buf->{});} catch(RuntimeException error) {throw error;} catch(Exception error) {throw new AssertionError(error);}},
+                IllegalStateException.class,"closed lease direct buffer");
             long[] released=nativeSnapshot();
             check(released!=null && released[0]==1 && released[1]==0 && released[2]==0 && released[3]==0 &&
                 released[4]==0 && released[5]==0 && released[6]==0 && released[7]==1,"lease released and pin returned");

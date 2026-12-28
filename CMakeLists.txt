@@ -192,7 +192,7 @@ if(MGMEM_BUILD_TESTS)
     find_package(JNI REQUIRED)
     add_executable(mgmem_jni_lock_tests tests/jni_lock_tests.cpp)
     target_compile_features(mgmem_jni_lock_tests PRIVATE cxx_std_17)
-    target_include_directories(mgmem_jni_lock_tests PRIVATE ${JNI_INCLUDE_DIRS})
+    target_include_directories(mgmem_jni_lock_tests SYSTEM PRIVATE ${JNI_INCLUDE_DIRS})
     target_link_libraries(mgmem_jni_lock_tests PRIVATE mgmem_pressure Threads::Threads)
     # JNI headers/function tables only: do not load or link a JVM for these tests.
     mgmem_apply_warnings(mgmem_jni_lock_tests)

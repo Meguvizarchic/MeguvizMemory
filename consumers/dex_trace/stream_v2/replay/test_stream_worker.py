@@ -382,6 +382,18 @@ class StreamContracts(unittest.TestCase):
         self.assertTrue(value.uncertain)
         self.assertEqual(value.calls, 0)
 
+    def test_tail_rejects_deep_json_recursion_as_trace_invalid(self):
+        req = self.prepare()
+        data = self.trace.read_bytes()
+        start = wire.HEADER_BYTES + 2 * 7 + 9
+        module_end = data.index(b'\n', start) + 1
+        deep = b'[' * 32700 + b']' * 32700 + b'\n'
+        changed = data[:module_end] + deep
+        self.trace.write_bytes(changed)
+        copy = dict(req, trace_bytes=len(changed), trace_sha256=hashlib.sha256(changed).hexdigest())
+        with self.assertRaisesRegex(ValueError, '^TRACE_INVALID$'):
+            self.scan(copy)
+
 
 if __name__ == '__main__':
     unittest.main()

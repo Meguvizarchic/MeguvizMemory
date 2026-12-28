@@ -96,6 +96,8 @@ class NativePressureProbeContracts(unittest.TestCase):
 
     def test_expected_jni_count_matches_current_declarations(self):
         self.assertEqual(probe.EXPECTED_JNI_COUNT, 39)
+        self.assertEqual(probe.base.DEFAULT_PLATFORM, 'android-37.2')
+        self.assertIn('armeabi-v7a', probe.base.SUPPORTED_ABIS)
 
 
 if __name__ == '__main__':

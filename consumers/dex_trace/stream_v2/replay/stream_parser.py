@@ -138,7 +138,7 @@ def _consumer_tail(module, report, variant, case, size, file_sha256, core_path, 
                     value['snapshot_released_before_last_read'] is False and
                     value['final_release_on_other_thread'] is False)
         return value, core_sha
-    except (UnicodeError, KeyError, TypeError, OSError):
+    except (UnicodeError, KeyError, TypeError, OSError, RecursionError):
         raise ValueError('TRACE_INVALID') from None
 
 

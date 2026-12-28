@@ -5,9 +5,16 @@ include(CMakePackageConfigHelpers)
 find_package(Threads REQUIRED)
 
 if(ANDROID)
-  if(ANDROID_PLATFORM MATCHES "([0-9]+)$" AND CMAKE_MATCH_1 LESS 26)
+  unset(_mgmem_ahb_gles_api)
+  if(ANDROID_PLATFORM MATCHES "([0-9]+)$")
+    set(_mgmem_ahb_gles_api "${CMAKE_MATCH_1}")
+  elseif(DEFINED ANDROID_NATIVE_API_LEVEL AND ANDROID_NATIVE_API_LEVEL MATCHES "([0-9]+)$")
+    set(_mgmem_ahb_gles_api "${CMAKE_MATCH_1}")
+  endif()
+  if(DEFINED _mgmem_ahb_gles_api AND _mgmem_ahb_gles_api LESS 26)
     message(FATAL_ERROR "AHardwareBuffer requires Android API 26 or newer")
   endif()
+  unset(_mgmem_ahb_gles_api)
   find_package(MeguvizMemoryGpuAhbBridge CONFIG REQUIRED)
   add_library(mgmem_ahb_gles_upload STATIC src/ahb_upload.cpp src/platform_gl.cpp src/platform_fd_android.cpp)
   target_compile_features(mgmem_ahb_gles_upload PUBLIC cxx_std_17)
@@ -18,7 +25,7 @@ if(ANDROID)
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
   target_link_libraries(mgmem_ahb_gles_upload PUBLIC MeguvizMemoryGpuAhbBridge::gpu_ahb EGL GLESv3 Threads::Threads)
-  set_target_properties(mgmem_ahb_gles_upload PROPERTIES EXPORT_NAME upload CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON)
+  set_target_properties(mgmem_ahb_gles_upload PROPERTIES EXPORT_NAME upload CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON VISIBILITY_INLINES_HIDDEN ON)
   add_library(MeguvizMemoryAhbGlesUpload::upload ALIAS mgmem_ahb_gles_upload)
   install(TARGETS mgmem_ahb_gles_upload EXPORT MeguvizMemoryAhbGlesUploadTargets ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
   option(MGMEM_AHB_GLES_GUARDED "Build opt-in guarded producer queue integration" OFF)
@@ -37,8 +44,8 @@ extern \"C\" mgmem_status mgmem_gpu_ahb_guard_register_internal(mgmem_gpu_ahb *,
 extern \"C\" mgmem_status mgmem_gpu_ahb_guard_retire_verified_internal(mgmem_gpu_ahb **, int32_t);
 int main() { uint64_t g=0; return mgc_android_set_guarded_producer_fence(nullptr,-1,&g) +
   mgc_android_finish_guarded_producer(nullptr,g,MGC_SUCCESS) +
-  mgmem_gpu_ahb_guard_register_internal(nullptr,-1,nullptr,&g,nullptr) +
-  mgmem_gpu_ahb_guard_retire_verified_internal(nullptr,-1); }" _mgmem_has_guarded_pack)
+  static_cast<int>(mgmem_gpu_ahb_guard_register_internal(nullptr,-1,nullptr,&g,nullptr)) +
+  static_cast<int>(mgmem_gpu_ahb_guard_retire_verified_internal(nullptr,-1)); }" _mgmem_has_guarded_pack)
     set(CMAKE_REQUIRED_LIBRARIES "${_mgmem_guard_saved_libraries}")
     unset(_mgmem_guard_saved_libraries)
     if(NOT _mgmem_has_guarded_pack)
@@ -54,7 +61,7 @@ int main() { uint64_t g=0; return mgc_android_set_guarded_producer_fence(nullptr
       $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
       $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
     target_link_libraries(mgmem_ahb_gles_guarded PUBLIC mgmem_ahb_gles_upload)
-    set_target_properties(mgmem_ahb_gles_guarded PROPERTIES EXPORT_NAME guarded CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON)
+    set_target_properties(mgmem_ahb_gles_guarded PROPERTIES EXPORT_NAME guarded CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON VISIBILITY_INLINES_HIDDEN ON)
     add_library(MeguvizMemoryAhbGlesUpload::guarded ALIAS mgmem_ahb_gles_guarded)
     install(TARGETS mgmem_ahb_gles_guarded EXPORT MeguvizMemoryAhbGlesUploadTargets ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
   endif()
@@ -69,6 +76,13 @@ int main() { uint64_t g=0; return mgc_android_set_guarded_producer_fence(nullptr
   install(FILES ${CMAKE_CURRENT_BINARY_DIR}/MeguvizMemoryAhbGlesUploadConfig.cmake
     ${CMAKE_CURRENT_BINARY_DIR}/MeguvizMemoryAhbGlesUploadConfigVersion.cmake
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/MeguvizMemoryAhbGlesUpload)
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../LICENSE")
+    install(FILES
+      "${CMAKE_CURRENT_SOURCE_DIR}/../../LICENSE"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../../LICENSE-APACHENC"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../../NOTICE"
+      DESTINATION ${CMAKE_INSTALL_DATADIR}/MeguvizMemoryAhbGlesUpload/licenses)
+  endif()
 else()
   enable_testing()
   add_executable(mgmem_ahb_upload_tests tests/ahb_upload_tests.cpp src/ahb_upload.cpp)

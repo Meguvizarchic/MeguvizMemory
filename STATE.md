@@ -21,12 +21,12 @@
 
 | 维度 | 当前已验证范围 | 明确未取得资格（禁止虚报） |
 |---|---|---|
-| **核心与宿主消费** | Linux/Windows CI 覆盖核心安全与 ABI 1.0/1.1 兼容、压力控制器、C/C++ 与 Java 托管宿主消费、离线合同回归与配对功能烟测。 | 宿主验证不构成 Android ART、真机稳定性或跨平台性能保证。 |
-| **Android ABI 与 16 KiB** | 三 ABI 交叉构建及 ELF 静态 `PT_LOAD >= 16 KiB`、最小 `DT_NEEDED` 与去符号等价校验；历史上在 API 33 `arm64-v8a`（4 KiB 页）跑过限定短诊断。 | **真实 16 KiB 页加载器运行**、**MTE / HWASan 标记进程与故障试验**、**`armeabi-v7a` 真机覆盖**、**API 34 真机长稳**均未取得资格。 |
-| **新版托管域真机与长稳** | 含 `withDirectBuffer`、Prefab 与压力关闭修复的最新实现已通过宿主 JVM/JNI 及离线构建器合同检查。 | 新版托管域与通用 AAR 尚未完成 **ART / R8 真机与长稳验证**（此前 900 s 托管长稳受设备冻结环境中断为 `INCOMPLETE`，修复后尚未重跑设备）。 |
+| **核心与宿主消费** | Linux/Windows 7-Job 并发 CI 覆盖核心安全与 ABI 1.0/1.1 兼容、Windows `/W4 /WX` 与静态库+基准、Linux ASan/UBSan/LSan + 独立双模 Fuzz 烟测、TSan 并发竞态回归（含 Android JNI 分片句柄表）、Clang C++20/23 与 5 公开头全矩阵（`-fno-exceptions -fno-rtti` + OOM + 毒宏）、C/C++ 与 Java 托管宿主消费及离线合同回归。 | 宿主验证不构成 Android ART、真机稳定性或跨平台性能保证。 |
+| **Android ABI 与 16 KiB** | 三 ABI（`arm64-v8a`/`armeabi-v7a`/`x86_64`）NDK 交叉构建、ELF 静态 `PT_LOAD >= 16 KiB`、最小 `DT_NEEDED`、`.dynsym`（23 Core / 43 JNI）与去符号等价校验，及 CI `android-ndk-and-aar` 静态构建与 Gradle AAR（`minCompileSdk=27`）组装门禁；历史上在 API 33 `arm64-v8a`（4 KiB 页）跑过限定短诊断。 | **真实 16 KiB 页加载器运行**、**MTE / HWASan 标记进程与故障试验**、**`armeabi-v7a` 真机覆盖**、**API 34 真机长稳**均未取得资格。 |
+| **新版托管域真机与长稳** | 含 `withDirectBuffer`（已覆盖 borrow/managed/stability 三套探针）、Prefab 与压力关闭修复的最新实现已通过宿主 JVM/JNI 及离线构建器合同检查。 | 新版托管域与通用 AAR 尚未完成 **ART / R8 真机与长稳验证**（此前 900 s 托管长稳受设备冻结环境中断为 `INCOMPLETE`，修复后尚未重跑设备）。 |
 | **性能、资源与能耗** | 宿主/限定配对测量用于定位热点与回归守门，公开保留正向与反向样本。 | **正式产品性能资格**（历史 DEX A1/A3 `INCONCLUSIVE`，v2 formal 未完整且区间已撤销）、**同完成量进程 RSS/PSS 净收益**与**能耗测量**均未取得资格。 |
-| **正式发布与 Maven Central** | 工程候选构建器与本地暂存发布链（AAR/POM/sources/javadoc）已具备离线与静态门禁。 | **正式 Release 未就绪**；Maven Central 尚缺本机 GPG 签名、Central Portal 命名空间验证与上传后 `verify-central` 核对。 |
-| **生态与业务接入** | Compute/Media/AHB/GLES 桥已通过对应宿主测试或 Android 交叉编译。 | **BIL 生产接入维持未接入决定**；Compute/Media/AHB/GLES 桥无真机 GPU/性能资格；**Lumen、系统 `Bitmap` 与 HWUI 未接入**。 |
+| **正式发布与 Maven Central** | 工程候选构建器与本地暂存发布链（AAR/POM/sources/javadoc，含可复现归档、`META-INF` 许可闭包、无头内存 PGP 签名支路与 Central Portal `bundleCentralPublication` 打包校验）已具备离线与静态门禁。 | **正式 Release 未就绪**；Maven Central 尚缺本机 GPG 签名、Central Portal 命名空间验证与上传后 `verify-central` 核对。 |
+| **生态与业务接入** | Compute/Media/AHB/GLES 桥（69 项宿主 CTest + `installed_consumer` + CMake Config 正负测）与 `packed` 已通过本地前缀或零污染 CI Mock-SDK 合同测试（`CI_MOCK_SDK_CONTRACT_ONLY`）及 Android NDK 交叉编译。 | **BIL 生产接入维持未接入决定**；Compute/Media/AHB/GLES 桥无真机 GPU/性能资格；**Lumen、系统 `Bitmap` 与 HWUI 未接入**。 |
 | **架构与策略边界** | 默认策略恒为 `System/dense`；回退仅停新准入，存量域自然排空。 | **TLB / PMU / PFN 机制研究暂停（`NOT_SELECTED`）**；通用逃逸 `ByteBuffer`、Rust 绑定、slab、Tile Heap、特殊 placement/page_hint 及全局 `malloc`/`new` 替换均未选择。 |
 
 ## 公开契约与维护入口

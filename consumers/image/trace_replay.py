@@ -63,7 +63,10 @@ def strict_json(raw):
         return result
     def bad_constant(_):
         raise ValueError('invalid_json_constant')
-    return json.loads(raw, object_pairs_hook=pairs, parse_constant=bad_constant)
+    try:
+        return json.loads(raw, object_pairs_hook=pairs, parse_constant=bad_constant)
+    except RecursionError:
+        raise ValueError('invalid_json_depth') from None
 
 
 def uint(token, maximum=U64_MAX):

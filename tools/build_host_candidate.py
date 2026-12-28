@@ -37,9 +37,7 @@ README = b'''# MeguvizMemory host engineering candidate\n\nThis is a host SDK, h
 FORBIDDEN_SUFFIXES = {'.apk', '.dex', '.key', '.pem', '.p12', '.pfx', '.jks', '.keystore'}
 
 
-def require(condition, reason):
-    if not condition:
-        raise ValueError(reason)
+require = common.require
 
 
 def validate_host_member_name(name):
@@ -68,10 +66,7 @@ def parse_archive_sections(text):
         pointer = re.search(r'(?m)^    PointerToRawData: (0x[0-9A-Fa-f]+)', block)
         require(flags is not None, 'coff_section_flags_missing')
         require(pointer is not None, 'coff_section_raw_pointer_missing')
-        section = re.search(r'(?ms)^    SectionData \(\n(.*?)^    \)', block)
-        pieces = ([''.join(re.findall(r'\b[0-9A-F]{2,8}\b', line.split('|')[0].split(':', 1)[1]))
-                   for line in section.group(1).splitlines() if ':' in line] if section else [])
-        payload = bytes.fromhex(''.join(pieces))
+        payload = common.parse_readobj_section_data(block)
         size = int(fields[2])
         # COFF uninitialized-data sections have no file payload; llvm-strip
         # may assign them a nonzero raw-data pointer, so the characteristic is
@@ -92,10 +87,7 @@ def validate_elf_allocated_section_payloads(text):
         size = re.search(r'(?m)^    Size: (\d+)', block)
         kind = re.search(r'(?m)^    Type: (\S+)', block)
         require(size is not None and kind is not None, 'elf_static_section_metadata_missing')
-        section = re.search(r'(?ms)^    SectionData \(\n(.*?)^    \)', block)
-        pieces = ([''.join(re.findall(r'\b[0-9A-F]{2,8}\b', line.split('|')[0].split(':', 1)[1]))
-                   for line in section.group(1).splitlines() if ':' in line] if section else [])
-        payload = bytes.fromhex(''.join(pieces))
+        payload = common.parse_readobj_section_data(block)
         if kind.group(1) == 'SHT_NOBITS':
             require(not payload, 'elf_nobits_has_payload')
         else:
@@ -224,13 +216,7 @@ def materialize(files, links, directory):
 
 
 def executable(tools, name):
-    path = tools / (name + ('.exe' if os.name == 'nt' else ''))
-    require(path.is_file(), 'required_host_tool_missing')
-    # LLVM multicall binaries select their mode from argv[0].  In particular,
-    # llvm-strip can be a symlink to llvm-objcopy; resolving that link before
-    # execution changes its mode and makes strip's -o option invalid.
-    # file_identity still follows the link when checking tool bytes.
-    return path
+    return common.llvm_executable(tools, name, 'required_host_tool_missing')
 
 
 def read_cmake_compiler(cache):
@@ -247,16 +233,7 @@ def require_cached_package_dir(cache, expected):
             'host_cmake_package_dir_mismatch')
 
 
-def required_core_exports(source):
-    text = (source / 'include/mgmem/mgmem.h').read_text(encoding='utf-8')
-    declarations = re.findall(r'(?m)^[ \t]*MGMEM_API\b[^\n]*', text)
-    names = [re.match(r'^[ \t]*MGMEM_API\s+\w+\s+(mgmem_\w+)\s*\(', line) for line in declarations]
-    require(declarations and all(names), 'host_core_declarations_unparseable')
-    result = {match.group(1) for match in names}
-    require(len(result) == len(declarations) and
-            {'mgmem_domain_create_v1', 'mgmem_import_external_checked_v1', 'mgmem_capabilities_v1'} <= result,
-            'host_core_declarations_missing')
-    return result
+required_core_exports = common.required_core_exports
 
 
 def required_pressure_exports(source):
@@ -417,7 +394,7 @@ def sdk_files_for_host(sdk, is_windows):
                 {'sdk/lib/libmgmem_pressure.a', 'sdk/lib/libmgmem_pressure_jni.so'})
     cmake = {'sdk/lib/cmake/MeguvizMemory/' + name for name in ('MeguvizMemoryConfig.cmake',
         'MeguvizMemoryConfigVersion.cmake', 'MeguvizMemoryTargets.cmake', 'MeguvizMemoryTargets-release.cmake')}
-    licenses = {'sdk/share/MeguvizMemory/licenses/' + name for name in ('LICENSE', 'LICENSE-APACHENC', 'NOTICE')}
+    licenses = {'sdk/share/MeguvizMemory/licenses/' + name for name in common.CORE_LICENSE_FILES}
     require(expected | cmake | licenses <= set(files), 'host_sdk_member_missing')
     if not is_windows:
         require('sdk/lib/libmgmem.so' in links and 'sdk/lib/libmgmem.so.1' in links and
@@ -438,7 +415,7 @@ def validate_sdk_headers(source, files):
 
 
 def validate_sdk_licenses(source, files):
-    for name in ('LICENSE', 'LICENSE-APACHENC', 'NOTICE'):
+    for name in common.CORE_LICENSE_FILES:
         expected = (source / name).read_bytes()
         require(expected and files.get('sdk/share/MeguvizMemory/licenses/' + name) == expected,
                 'host_sdk_license_mismatch')
@@ -802,11 +779,7 @@ def main():
     build_root = common.workspace_directory('build')
     work = common.fresh_work_directory(args.work_dir, build_root)
     require(not source_root.is_relative_to(work) and not work.is_relative_to(source_root), 'work_overlaps_source')
-    private = args.private_identifiers_file.resolve(strict=True)
-    require(private.is_relative_to(build_root) and private.is_file() and not args.private_identifiers_file.is_symlink(),
-            'private_markers_outside_build')
-    markers = [line.strip().lower() for line in private.read_text(encoding='utf-8-sig').splitlines() if line.strip()]
-    require(markers and all(len(value) >= 3 for value in markers), 'invalid_private_markers')
+    markers = common.load_private_markers(args.private_identifiers_file, build_root)
     dist = common.workspace_directory('dist')
     suffix = '.zip' if is_windows else '.tar.gz'
     out = common.fresh_output_path(args.output, dist, suffix, 'output_not_fresh_dist_archive')
@@ -841,8 +814,7 @@ def main():
                           'sha256': common.sha(package), 'android_runtime': 'NOT_RUN'}))
         return 0
     except BaseException as error:
-        reason = str(error)
-        if not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', reason): reason = type(error).__name__
+        reason = common.format_safe_reason(error)
         status.write_bytes(common.json_bytes({'state': 'FAILED', 'reason': reason, 'output_written': out.exists()}))
         print(json.dumps({'state': 'FAILED', 'reason': reason, 'work_preserved': True}), file=sys.stderr)
         return 2
@@ -852,7 +824,6 @@ if __name__ == '__main__':
     try:
         raise SystemExit(main())
     except Exception as error:
-        reason = str(error)
-        if not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', reason): reason = type(error).__name__
+        reason = common.format_safe_reason(error)
         print(json.dumps({'state': 'PREFLIGHT_FAILED', 'reason': reason, 'work_preserved': False}), file=sys.stderr)
         raise SystemExit(2)

@@ -58,12 +58,16 @@ public final class EngineHostTest {
             System.out.println("{\"suite\":\"managed-stability-host-boundary\",\"status\":\"PASS\"}");
             return;
         }
+        int[] directBufferCalls = {0};
         StabilityEngine engine = new StabilityEngine((stage, iteration) -> {
             require(iteration >= 1 && stage.matches("(system|arena)_[a-z_]+")); ++phases[0];
-        }, () -> {});
+        }, () -> {}, name -> {
+            if (name.equals("lease_direct_buffer")) ++directBufferCalls[0];
+        });
         for (int i = 1; i <= 2; i++) { engine.cycle(false, i); engine.cycle(true, i); }
         long[] after = ManagedMemoryDomain.runtimeCounts();
-        require(phases[0] == 24 && after[0] == before[0] && after[1] == before[1] && after[2] == before[2]);
+        require(phases[0] == 24 && directBufferCalls[0] == 4 &&
+            after[0] == before[0] && after[1] == before[1] && after[2] == before[2]);
         System.out.println("{\"suite\":\"managed-stability-host-normal\",\"status\":\"PASS\",\"cycles\":4}");
     }
 }

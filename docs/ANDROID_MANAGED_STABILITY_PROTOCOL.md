@@ -4,7 +4,7 @@
 
 ## 冻结与准入
 
-先运行 `python tools/test_android_managed_stability_round.py`，它仅使用合成数据和 fake 环境，不连接设备。用独立构建器生成诊断 APK 及构建回执，执行 `python tools/android_managed_stability_round.py freeze --help` 并显式提供选定设备、API、ABI、页大小、全新随机 16 位小写十六进制 run ID、APK、AAR、核心库、构建回执和工具路径。`freeze` 不调用 ADB；它检查签名、清单、原生库身份、构建日志与 R8 证据，输出只保存在 ignored `build/` 的私有计划和独立计划哈希。计划和原始日志不得发布，源文件与工具身份被冻结不单独证明构建来源。
+先运行 `python tools/test_android_managed_stability_round.py`（以及共享 helper 单测 `python tools/test_android_round_common.py`、`python tools/test_android_probe_common.py`），它们仅使用合成数据和 fake 环境，不连接设备。用独立构建器 `tools/build_android_managed_stability_probe.py`（默认 `--platform android-37.2`，支持 `arm64-v8a`/`armeabi-v7a`/`x86_64`，可直接读取候选 ZIP 内 `MANIFEST.json` 或沿用 `--candidate-evidence`）生成诊断 APK 及构建回执，执行 `python tools/android_managed_stability_round.py freeze --help` 并显式提供选定设备、API、ABI、页大小、全新随机 16 位小写十六进制 run ID、APK、AAR、核心库、构建回执和工具路径。`freeze` 不调用 ADB；它检查签名、清单、原生库身份、构建日志、R8 证据以及包含共享平铺模块 `tools/_android_round_common.py` 与 `tools/_android_probe_common.py` 在内的全部源码哈希，输出只保存在 ignored `build/` 的私有计划和独立计划哈希。计划和原始日志不得发布，源文件与工具身份被冻结不单独证明构建来源。
 
 运行前先协调共享设备窗口，检查相关会话，再把这一时点的观察结果保存为 `build/` 内私有 JSON：字段必须且仅能为 `state`（`CLEAR_OBSERVATIONAL_ONLY`）、`device_serial_sha256`（所选 serial 的 UTF-8 SHA-256 小写十六进制）、`observed_at_utc`（含时区）、`visible_sessions_checked`（仅实际核查后可为 true）和 `shared_device_lock`（false）。它须在执行前 120 秒内生成；它不是跨会话锁，不能代替检查。执行前保留冻结步骤输出的原始哈希，调用 `run --help` 中的全部参数，输出目录与原始日志目录均须是 `build/` 中互不包含、从未存在的独立目录；不要修改计划后重算哈希。
 

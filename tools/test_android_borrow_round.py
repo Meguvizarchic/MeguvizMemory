@@ -19,7 +19,7 @@ from unittest import mock
 import android_borrow_round as runner
 
 
-PASS = {'suite': 'android-native-borrow-v2', 'status': 'PASS', 'checks': 62,
+PASS = {'suite': 'android-native-borrow-v2', 'status': 'PASS', 'checks': 74,
         'read_only_and_write_cases': 2, 'initialization_assertion_and_bytes': 'PASS',
         'owner_release_and_domain_closing_lease_access': 'PASS',
         'duplicate_claim_and_idempotent_close': 'PASS', 'close_state_open_releasing_released': 'PASS',
@@ -50,6 +50,8 @@ def rejects(value, code=0):
 
 
 def parsers():
+    assert runner.BASE.resolve().is_relative_to((runner.ROOT / 'build').resolve())
+    assert runner.REPORT_CHECKS == 74
     assert runner.parse_report(output(), 0) == PASS
     assert runner.parse_report(output(FAIL, 1), 0) == FAIL
     rejects(output(), 1)
@@ -57,9 +59,10 @@ def parsers():
     rejects(output(FAIL, 0))
     rejects(output() + output())
     rejects('INSTRUMENTATION_CODE: 0\n' + output())
-    rejects(output().replace('"checks":62', '"checks":true'))
-    rejects(output().replace('"checks":62', '"checks":62,"checks":62'))
-    rejects(output().replace('"checks":62', '"checks":NaN'))
+    rejects(output().replace('"checks":74', '"checks":62'))
+    rejects(output().replace('"checks":74', '"checks":true'))
+    rejects(output().replace('"checks":74', '"checks":74,"checks":74'))
+    rejects(output().replace('"checks":74', '"checks":NaN'))
     rejects(output().replace('"normal_domains_final_backing_bytes":0', '"normal_domains_final_backing_bytes":1'))
     rejects(output().replace('"quarantined_failure_backing_bytes":32', '"quarantined_failure_backing_bytes":0'))
     rejects(output().replace('"quarantined_failure_reclaimed":false', '"quarantined_failure_reclaimed":true'))

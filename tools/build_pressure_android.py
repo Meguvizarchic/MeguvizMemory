@@ -115,7 +115,7 @@ def main():
         package.writestr('R.txt','')
     sha=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
     relative=lambda p:p.resolve().relative_to(ROOT).as_posix()
-    sources=library_sources+sorted((ROOT/'adapters/android/native').glob('*.cpp'))+sorted((ROOT/'include/mgmem').glob('*.h'))+[
+    sources=library_sources+sorted((ROOT/'adapters/android/native').glob('*.cpp'))+sorted((ROOT/'adapters/android/native').glob('*.hpp'))+sorted((ROOT/'include/mgmem').glob('*.h'))+[
               sample,ROOT/'adapters/android/sample/AndroidManifest.xml',ROOT/'adapters/android/CMakeLists.txt',
               ROOT/'adapters/android/consumer-rules.pro',ROOT/'third_party_notices/llvm-NOTICE.txt',Path(__file__).resolve()]
     receipt={'schema_version':1,'scope':'ANDROID_PRESSURE_BUILD_AND_DIAGNOSTIC_SIGNING_ONLY',

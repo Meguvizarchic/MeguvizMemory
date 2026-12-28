@@ -44,7 +44,11 @@ mgmem_status mgmem_ahb_slot_map_v1(mgmem_ahb_slot *slot, mgmem_domain *domain,
 
 static inline mgmem_ahb_result mgmem_ahb_slot_read(mgmem_ahb_slot *slot, mgmem_domain *domain,
     MgcLease *lease, uint64_t id, int32_t timeout_ms, mgmem_ahb_error_fn on_error, void *context) {
+#ifdef __cplusplus
+    mgmem_ahb_result result = {MGMEM_OK, {0, 0, 0}, {0, 0, 0, 0, 0}, nullptr, MGMEM_AHB_STAGE_NONE, 0};
+#else
     mgmem_ahb_result result = {MGMEM_OK, {0, 0, 0}, {0, 0, 0, 0, 0}, 0, MGMEM_AHB_STAGE_NONE, 0};
+#endif
     result.status = mgmem_ahb_slot_map_v1(slot, domain, lease, id, timeout_ms, on_error, context,
         &result.owner, &result.layout, &result.recovery, &result.error_stage, &result.error_status, 0);
     return result;
@@ -52,7 +56,11 @@ static inline mgmem_ahb_result mgmem_ahb_slot_read(mgmem_ahb_slot *slot, mgmem_d
 
 static inline mgmem_ahb_result mgmem_ahb_slot_write(mgmem_ahb_slot *slot, mgmem_domain *domain,
     MgcLease *lease, uint64_t id, int32_t timeout_ms, mgmem_ahb_error_fn on_error, void *context) {
+#ifdef __cplusplus
+    mgmem_ahb_result result = {MGMEM_OK, {0, 0, 0}, {0, 0, 0, 0, 0}, nullptr, MGMEM_AHB_STAGE_NONE, 0};
+#else
     mgmem_ahb_result result = {MGMEM_OK, {0, 0, 0}, {0, 0, 0, 0, 0}, 0, MGMEM_AHB_STAGE_NONE, 0};
+#endif
     result.status = mgmem_ahb_slot_map_v1(slot, domain, lease, id, timeout_ms, on_error, context,
         &result.owner, &result.layout, &result.recovery, &result.error_stage, &result.error_status, 1);
     return result;

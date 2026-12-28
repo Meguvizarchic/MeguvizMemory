@@ -78,9 +78,11 @@
   - 原生 `<mgmem/android_borrow_jni.h>`：`mgmem_android_borrow_register_v1(..., MGMEM_ANDROID_BORROW_INITIALIZED, &token)` / `mgmem_android_borrow_cancel_v1(token)`；Java 侧 `NativeMemoryLease.fromNativeRegistration(token)` 认领。
 - **压力联动**：`ManagedMemoryDomain.Pressure`、`ManagedPressureBackend`、`MemoryPressureAdapter`（映射 `ComponentCallbacks2`：`5..14`→`MODERATE`，`15..19`→`CRITICAL`，`20..39` 忽略含 `UI_HIDDEN`，`40..79`→`MODERATE`，`>=80`→`CRITICAL`）。
 
-## 6. 评估工具 CLI 参数（仓库根目录运行）
+## 6. 评估与宿主验证工具 CLI 参数（仓库根目录运行）
 
 - `python tools/draft_inventory.py --root <dir...> --output inventory.draft.json`
 - `python tools/run_adoption.py --inventory <sites.json> [--policy <policy.json>] [--trace <site_id>=<trace.jsonl> ...] [--chunk 4096] [--preset ...] --out-dir <new_dir>`
 - `python tools/shadow_estimate.py --trace <trace.jsonl> --sweep`
 - `python tools/snapshot_feedback.py --shadow <shadow.json> --snapshot <snapshot.json> [--mode arena|system] [--output feedback.json]`
+- `python3 tools/verify_public_headers.py [--require-all-compilers]`（5 公开头 C/C++ 全标准、`-fno-exceptions -fno-rtti`、OOM 与毒宏快速门禁）
+- `python3 tools/verify_adapters.py --memory-prefix <dir> --compute-prefix <dir> --media-prefix <dir> [--only <step...>] [--cmake-arg <arg>] [--strict]`（真实外部前缀 6 桥宿主验证；无上游 SDK 时可用 `python3 tools/verify_adapters_mock_ci.py` 跑零污染 `CI_MOCK_SDK_CONTRACT_ONLY` 合同检查）

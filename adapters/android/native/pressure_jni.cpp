@@ -97,10 +97,14 @@ struct Probe {
     }
 };
 struct PressureRegistry {
-    std::mutex mutex;
+    std::mutex bridges_mutex;
     std::map<u64,std::shared_ptr<Bridge>> bridges;
+    u64 next_bridge=1;
+    unsigned char bridge_pad_[64]{};
+    std::mutex probes_mutex;
     std::map<u64,std::shared_ptr<Probe>> probes;
-    u64 next_bridge=1,next_probe=1;
+    u64 next_probe=1;
+    unsigned char probe_pad_[64]{};
     std::atomic<unsigned> active_reapers{0};
 };
 // Registry and quarantined records deliberately survive until process exit so
@@ -120,13 +124,13 @@ bool reserve_reaper() noexcept {
 }
 std::shared_ptr<Bridge> bridge(u64 id) {
     auto &r = pressure_registry();
-    std::lock_guard<std::mutex> lock(r.mutex);
+    std::lock_guard<std::mutex> lock(r.bridges_mutex);
     const auto found=r.bridges.find(id);
     return found==r.bridges.end() || !found->second->ready.load(std::memory_order_acquire)?nullptr:found->second;
 }
 std::shared_ptr<Probe> probe(u64 id) {
     auto &r = pressure_registry();
-    std::lock_guard<std::mutex> lock(r.mutex);
+    std::lock_guard<std::mutex> lock(r.probes_mutex);
     const auto found=r.probes.find(id);return found==r.probes.end()?nullptr:found->second;
 }
 void fail(JNIEnv *env,const char *message) {
@@ -205,9 +209,13 @@ void publish_closed(u64 id,const std::shared_ptr<Bridge> &state,JNIEnv *supplied
     // Failed attachment/Java delivery keeps all pins and releases the claim for
     // retry. A reported cleanup error is quarantined, never republished/freed.
     if(published && status==MGMEM_OK) {
-        auto &r = pressure_registry();
-        std::lock_guard<std::mutex> lock(r.mutex);
-        r.bridges.erase(id);
+        std::shared_ptr<Bridge> held;
+        {
+            auto &r = pressure_registry();
+            std::lock_guard<std::mutex> lock(r.bridges_mutex);
+            const auto found=r.bridges.find(id);
+            if(found!=r.bridges.end()){held=std::move(found->second);r.bridges.erase(found);}
+        }
     }
 }
 void reap(u64 id,const std::shared_ptr<Bridge> &state) noexcept {
@@ -359,16 +367,20 @@ mgmem_status register_bridge(mgmem_domain *domain,const mgmem_domain_lifetime_v1
         u64 id=0;
         {
             auto &r = pressure_registry();
-            std::lock_guard<std::mutex> lock(r.mutex);
+            std::lock_guard<std::mutex> lock(r.bridges_mutex);
             if (r.bridges.size()>=max_bridges || r.next_bridge>max_id) throw std::bad_alloc();
             id=r.next_bridge++;
             r.bridges.emplace(id,state); // All allocating publication metadata first.
         }
         const auto status=mgmem_pressure_create_v1(domain,lifetime,options,&state->control);
         if(status!=MGMEM_OK) {
-            auto &r = pressure_registry();
-            std::lock_guard<std::mutex> lock(r.mutex);
-            r.bridges.erase(id);
+            std::shared_ptr<Bridge> held;
+            {
+                auto &r = pressure_registry();
+                std::lock_guard<std::mutex> lock(r.bridges_mutex);
+                const auto found=r.bridges.find(id);
+                if(found!=r.bridges.end()){held=std::move(found->second);r.bridges.erase(found);}
+            }
             return status;
         }
         if (owned) state->owned=std::move(owned);
@@ -477,7 +489,7 @@ extern "C" JNIEXPORT jint JNICALL JNI_NAME(nativeBind)(JNIEnv *env,jclass,jlong 
         if(result!=MGMEM_OK) {
             release_binding(env,binding);
         }
-        return result;
+        return static_cast<jint>(result);
     } catch (...) {
         release_binding(env,binding);
         return MGMEM_PROVIDER_ERROR;
@@ -490,7 +502,7 @@ extern "C" JNIEXPORT jint JNICALL JNI_NAME(nativeNotify)(JNIEnv *,jclass,jlong t
         std::unique_lock<std::mutex> lock(state->mutex,std::try_to_lock);
         if (!lock.owns_lock()) return MGMEM_BUSY;
         if (state->closing.load() || !state->control) return MGMEM_IS_CLOSED;
-        return mgmem_pressure_notify_v1(state->control,static_cast<uint32_t>(pressure));
+        return static_cast<jint>(mgmem_pressure_notify_v1(state->control,static_cast<uint32_t>(pressure)));
     } catch (...) { return MGMEM_PROVIDER_ERROR; }
 }
 extern "C" JNIEXPORT jlongArray JNICALL JNI_NAME(nativeSnapshot)(JNIEnv *env,jclass,jlong token) {
@@ -518,7 +530,7 @@ extern "C" JNIEXPORT jlongArray JNICALL JNI_NAME(nativeSnapshot)(JNIEnv *env,jcl
         return env->ExceptionCheck()?nullptr:result;
     } catch (...) { return nullptr; }
 }
-extern "C" JNIEXPORT jint JNICALL JNI_NAME(nativeBeginClose)(JNIEnv *,jclass,jlong token) {return token>0?schedule_close(static_cast<u64>(token)):MGMEM_IS_CLOSED;}
+extern "C" JNIEXPORT jint JNICALL JNI_NAME(nativeBeginClose)(JNIEnv *,jclass,jlong token) {return static_cast<jint>(token>0?schedule_close(static_cast<u64>(token)):MGMEM_IS_CLOSED);}
 extern "C" JNIEXPORT void JNICALL JNI_NAME(nativePollCompletion)(JNIEnv *env,jclass,jlong token) {
     try {
         auto state=token>0?bridge(static_cast<u64>(token)):nullptr;
@@ -573,7 +585,7 @@ extern "C" JNIEXPORT jlong JNICALL JNI_NAME(nativeHoldProbe)(JNIEnv *env,jclass,
         u64 id=0;
         {
             auto &r = pressure_registry();
-            std::lock_guard<std::mutex> registry_lock(r.mutex);
+            std::lock_guard<std::mutex> registry_lock(r.probes_mutex);
             if (r.probes.size()>=max_probes) {
                 failure="probe limit reached";
             } else if (r.next_probe>max_id) {
@@ -607,7 +619,7 @@ extern "C" JNIEXPORT void JNICALL JNI_NAME(nativeReleaseProbe)(JNIEnv *,jclass,j
         std::shared_ptr<Probe> held;
         {
             auto &r = pressure_registry();
-            std::lock_guard<std::mutex> lock(r.mutex);
+            std::lock_guard<std::mutex> lock(r.probes_mutex);
             auto found=r.probes.find(static_cast<u64>(token));
             if(found!=r.probes.end()){held=std::move(found->second);r.probes.erase(found);}
         }

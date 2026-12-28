@@ -16,7 +16,7 @@ add_library(mgmem_pressure_jni SHARED
   "${ROOT}/adapters/android/native/borrow_jni.cpp"
   "${ROOT}/adapters/android/native/workspace_jni.cpp")
 target_compile_features(mgmem_pressure_jni PRIVATE cxx_std_17)
-target_include_directories(mgmem_pressure_jni PRIVATE ${JNI_INCLUDE_DIRS})
+target_include_directories(mgmem_pressure_jni SYSTEM PRIVATE ${JNI_INCLUDE_DIRS})
 target_link_libraries(mgmem_pressure_jni PRIVATE MeguvizMemory::pressure MeguvizMemory::mgmem Threads::Threads)
 if(WIN32)
   target_compile_definitions(mgmem_pressure_jni PRIVATE MGMEM_ANDROID_JNI_SHARED MGMEM_ANDROID_JNI_BUILDING)

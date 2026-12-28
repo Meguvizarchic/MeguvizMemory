@@ -23,6 +23,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import zipfile
 import re
 
@@ -67,13 +68,34 @@ def external_head(path):
     return result.stdout.strip() if result.returncode == 0 else None
 
 
+def write_text_atomic(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_name = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="\n",
+                                         dir=path.parent, prefix=".tmp-", suffix=".json",
+                                         delete=False) as handle:
+            tmp_name = handle.name
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, path)
+        tmp_name = None
+    finally:
+        if tmp_name is not None:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bil-source", type=Path, default=ROOT.parent / "Bilibili_Innocent_Lab")
     parser.add_argument("--jdk", type=Path)
     parser.add_argument("--kotlin-lib", type=Path)
     parser.add_argument("--build-dir", type=Path, default=ROOT / "build/packed-reader")
-    parser.add_argument("--receipt", type=Path, default=ROOT / "artifacts/functional-next-20261030/packed/receipt.json")
+    parser.add_argument("--receipt", type=Path, default=ROOT / "build/packed-reader/receipt.json")
     parser.add_argument("--java-only", action="store_true", help="Public CI can validate standalone Java contracts without the external oracle")
     args = parser.parse_args()
     build = args.build_dir.resolve()
@@ -90,7 +112,7 @@ def main():
         parser.error("provide an existing JDK")
     production = ROOT / "adapters/packed/src/main/java/io/github/jichuo1/meguviz/memory/packed/PackedDanmakuReader.java"
     java_tests = ROOT / "tests/packed/PackedReaderTests.java"
-    command([javac, "--release", "11", "-encoding", "UTF-8", "-Xlint:all", "-d", classes,
+    command([javac, "--release", "11", "-encoding", "UTF-8", "-Xlint:all", "-Werror", "-d", classes,
              production, java_tests], ROOT)
     output, _ = command([java, "-ea", "-cp", classes, "PackedReaderTests"], ROOT)
     java_summary = last_json(output)
@@ -129,7 +151,7 @@ def main():
         for name, expected in ORACLE_FILES.items():
             require(sha(args.bil_source / PACKAGE / name) == expected, "external oracle changed during validation")
     head_after = external_head(args.bil_source) if not args.java_only else None
-    jar = build / "meguviz-memory-packed-reader-0.1.0.jar"
+    jar = build / "meguviz-memory-packed-reader-1.2.2.jar"
     package_classes = classes / "io/github/jichuo1/meguviz/memory/packed"
     expected_classes = {"PackedDanmakuReader.class", "PackedDanmakuReader$BudgetExceededException.class",
                         "PackedDanmakuReader$Decision.class", "PackedDanmakuReader$ScanProvider.class"}
@@ -166,8 +188,7 @@ def main():
                    "Constructor count is a structural N+N_prime model, not a heap allocation profile or elapsed/RSS/energy claim.",
                    "Copied snapshots and borrowed immutable arrays have separate ownership; neither is a native Memory lease.",
                    "Semantic judging and text normalization remain supplied by the caller; no BIL integration performed."]}
-    args.receipt.parent.mkdir(parents=True, exist_ok=True)
-    args.receipt.write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+    write_text_atomic(args.receipt, json.dumps(receipt, ensure_ascii=False, indent=2) + "\n")
     print(json.dumps({"status": "PASS", "java_cases": java_summary["cases"],
                       "oracle_policy_comparisons": oracle_summary["policy_comparisons"] if oracle_summary else None,
                       "jar_sha256": sha(jar), "BIL_modified": False}))

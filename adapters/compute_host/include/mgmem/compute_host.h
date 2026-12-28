@@ -26,7 +26,11 @@ static inline mgmem_host_result mgmem_compute_host(
     mgmem_domain *domain, mgmem_handle_v1 allocation, uint64_t offset,
     MgcDomain *compute, const MgcResourceDesc *desc, uint32_t access,
     mgmem_compute_host_error_fn on_error, void *error_context) {
+#ifdef __cplusplus
+    mgmem_host_result result = {MGMEM_OK, nullptr, 0};
+#else
     mgmem_host_result result = {MGMEM_OK, 0, 0};
+#endif
     result.status = mgmem_compute_create_host_resource_v1(domain, allocation, offset, compute,
         desc, access, on_error, error_context, &result.resource, &result.origin_status);
     return result;

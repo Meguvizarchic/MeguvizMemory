@@ -33,9 +33,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('sdk', 'java-home', 'ndk', 'ndk-prebuilt', 'cmake', 'ninja', 'memory-sdk', 'aar', 'out-dir'):
         parser.add_argument('--' + name, type=Path, required=True)
-    parser.add_argument('--abi', choices=('arm64-v8a', 'x86_64'), default='arm64-v8a')
+    parser.add_argument('--abi', choices=('arm64-v8a', 'armeabi-v7a', 'x86_64'), default='arm64-v8a')
     parser.add_argument('--build-tools', default='37.0.0')
-    parser.add_argument('--platform', default='android-37.0')
+    parser.add_argument('--platform', default='android-37.2')
     parser.add_argument('--r8', action='store_true', help='Shrink the real AAR using its original consumer rules')
     args = parser.parse_args()
     out = args.out_dir.resolve()
@@ -109,7 +109,7 @@ def main():
     fixture = build / 'libmgmem_borrow_fixture.so'
     if not fixture.is_file():
         raise RuntimeError('Fixture shared library missing')
-    expected_machine = {'arm64-v8a': 'AArch64', 'x86_64': 'Advanced Micro Devices X86-64'}[args.abi]
+    expected_machine = {'arm64-v8a': 'AArch64', 'armeabi-v7a': 'ARM', 'x86_64': 'Advanced Micro Devices X86-64'}[args.abi]
     for label, path in [('core', inputs / 'libmgmem.so'), ('jni', inputs / 'libmgmem_pressure_jni.so'), ('fixture', fixture)]:
         header = run('readelf-header-' + label, [readelf, '-h', path])
         if not re.search(r'Machine:\s*' + re.escape(expected_machine), header):

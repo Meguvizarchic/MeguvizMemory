@@ -7,7 +7,9 @@
 // Part I of LICENSE. Part I controls absolutely over Part II.
 
 #include <mgmem/android_borrow_jni.h>
+#include "../adapters/android/native/jni_handle_map.hpp"
 #include <jni.h>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -15,6 +17,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <map>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -33,8 +37,8 @@ struct Array { std::vector<jbyte> data; };
 thread_local bool pending = false;
 std::atomic<int> fail_at{0}, calls_after_exception{0};
 std::atomic<bool> fail_direct_buffer{false};
-void *last_direct_address = nullptr;
-jlong last_direct_capacity = -1;
+std::atomic<void *> last_direct_address{nullptr};
+std::atomic<jlong> last_direct_capacity{-1};
 jobject direct_sentinel = reinterpret_cast<jobject>(static_cast<uintptr_t>(0x1234));
 std::mutex gate_mutex;
 std::condition_variable gate_changed;
@@ -45,8 +49,8 @@ unsigned writes_entered=0;
 jobject JNICALL new_direct_buffer(JNIEnv *,void *address,jlong capacity) {
     if (pending) ++calls_after_exception;
     if (fail_direct_buffer.exchange(false)) return nullptr;
-    last_direct_address = address;
-    last_direct_capacity = capacity;
+    last_direct_address.store(address, std::memory_order_relaxed);
+    last_direct_capacity.store(capacity, std::memory_order_relaxed);
     return direct_sentinel;
 }
 jsize JNICALL length(JNIEnv *,jarray value) {
@@ -115,6 +119,260 @@ mgmem_status external_retain(void *) {return MGMEM_OK;}
 void external_release(void *) {++failing_releases;throw 7;}
 void throw_retain(void *) {throw 11;}
 void throw_life_release(void *) {++failing_releases;throw 13;}
+
+struct MapReentrantPayload {
+    mgmem_jni_detail::ShardedHandleMap<std::shared_ptr<MapReentrantPayload>, 16> *map = nullptr;
+    uint64_t probe_id = 0;
+    std::atomic<int> *dtor_count = nullptr;
+    ~MapReentrantPayload() noexcept {
+        if (dtor_count) dtor_count->fetch_add(1, std::memory_order_acq_rel);
+        if (map && probe_id != 0) {
+            auto found = map->find(probe_id);
+            (void)found;
+        }
+    }
+};
+
+template<size_t Shards>
+void test_sharded_map_basic_and_oracle() {
+    using mgmem_jni_detail::InsertStatus;
+    using mgmem_jni_detail::ShardedHandleMap;
+    ShardedHandleMap<std::shared_ptr<int>, Shards> map(256);
+    REQUIRE(map.count() == 0 && map.heap_slot_bytes() == 0);
+
+    // Reject null shared_ptr before reserving capacity or advancing monotonic ID.
+    uint64_t null_id = 77;
+    std::shared_ptr<int> null_ptr;
+    REQUIRE(map.insert_next(null_ptr, null_id) == InsertStatus::InvalidValue && null_id == 0);
+    REQUIRE(map.insert_exact(5, null_ptr) == InsertStatus::InvalidValue);
+    REQUIRE(map.count() == 0 && map.heap_slot_bytes() == 0);
+
+    // Single element uses inline slot (zero heap).
+    uint64_t id1 = 0;
+    auto v1 = std::make_shared<int>(42);
+    REQUIRE(map.insert_next(v1, id1) == InsertStatus::Ok && id1 == 1);
+    REQUIRE(map.count() == 1 && map.heap_slot_bytes() == 0);
+    REQUIRE(map.find(id1) == v1 && map.find(0) == nullptr && map.find(999) == nullptr);
+    REQUIRE(!map.erase_matching(id1, std::make_shared<int>(99)));
+    REQUIRE(map.erase_matching(id1, v1) && map.count() == 0 && map.heap_slot_bytes() == 0);
+    REQUIRE(!map.erase_matching(id1, v1) && !map.erase(id1) && !map.erase(0) && map.count() == 0);
+
+    // Deterministic randomized oracle comparing backward-shift open addressing to std::map.
+    std::map<uint64_t, std::shared_ptr<int>> oracle;
+    uint64_t rng = 0x9E3779B97F4A7C15ull ^ static_cast<uint64_t>(Shards);
+    auto next_u64 = [&]() -> uint64_t {
+        rng += 0x9E3779B97F4A7C15ull;
+        uint64_t z = rng;
+        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+        return z ^ (z >> 31);
+    };
+    std::vector<uint64_t> live_ids;
+    for (int step = 0; step < 6000; ++step) {
+        const uint64_t r = next_u64() % 100;
+        if (r < 55) {
+            uint64_t id = 0;
+            auto val = std::make_shared<int>(step);
+            const auto st = map.insert_next(val, id);
+            if (oracle.size() >= 256) {
+                REQUIRE(st == InsertStatus::AtCapacity && id == 0);
+            } else {
+                REQUIRE(st == InsertStatus::Ok && id != 0);
+                REQUIRE(oracle.emplace(id, val).second);
+                live_ids.push_back(id);
+            }
+        } else if (r < 85 && !live_ids.empty()) {
+            const size_t idx = static_cast<size_t>(next_u64() % live_ids.size());
+            const uint64_t id = live_ids[idx];
+            REQUIRE(map.erase_matching(id, oracle[id]));
+            REQUIRE(!map.erase(id));
+            oracle.erase(id);
+            live_ids[idx] = live_ids.back();
+            live_ids.pop_back();
+        } else if (!live_ids.empty()) {
+            const uint64_t id = live_ids[static_cast<size_t>(next_u64() % live_ids.size())];
+            REQUIRE(map.find(id) == oracle[id]);
+        }
+        REQUIRE(map.count() == oracle.size());
+    }
+    size_t visited = 0;
+    map.for_each_locked([&](uint64_t id, const std::shared_ptr<int> &val) noexcept {
+        if (id != 0 && val) ++visited;
+    });
+    REQUIRE(visited == oracle.size());
+    for (const auto &kv : oracle) {
+        REQUIRE(map.find(kv.first) == kv.second);
+        REQUIRE(map.erase_matching(kv.first, kv.second));
+    }
+    REQUIRE(map.count() == 0 && map.heap_slot_bytes() == 0);
+}
+
+void test_sharded_handle_map() {
+    using mgmem_jni_detail::InsertStatus;
+    using mgmem_jni_detail::ShardedHandleMap;
+    test_sharded_map_basic_and_oracle<1>();
+    test_sharded_map_basic_and_oracle<8>();
+    test_sharded_map_basic_and_oracle<16>();
+    test_sharded_map_basic_and_oracle<32>();
+
+    // Exact priority: AtCapacity before IdOverflow near INT64_MAX; no wraparound at UINT64_MAX.
+    {
+        constexpr uint64_t max_i64 = static_cast<uint64_t>((std::numeric_limits<int64_t>::max)());
+        ShardedHandleMap<std::shared_ptr<int>, 16> map(2, max_i64, max_i64 - 1);
+        auto a = std::make_shared<int>(1), b = std::make_shared<int>(2), c = std::make_shared<int>(3);
+        uint64_t ia = 0, ib = 0, ic = 99;
+        REQUIRE(map.insert_next(a, ia) == InsertStatus::Ok && ia == max_i64 - 1);
+        REQUIRE(map.insert_next(b, ib) == InsertStatus::Ok && ib == max_i64);
+        REQUIRE(map.insert_next(c, ic) == InsertStatus::AtCapacity && ic == 0 && map.count() == 2);
+        REQUIRE(map.erase_matching(ia, a) && map.count() == 1);
+        REQUIRE(map.insert_next(c, ic) == InsertStatus::IdOverflow && ic == 0 && map.count() == 1);
+        REQUIRE(map.erase_matching(ib, b) && map.count() == 0 && map.heap_slot_bytes() == 0);
+
+        constexpr uint64_t max_u64 = (std::numeric_limits<uint64_t>::max)();
+        ShardedHandleMap<std::shared_ptr<int>, 4> umap(4, max_u64, max_u64);
+        uint64_t iu = 0;
+        REQUIRE(umap.insert_next(a, iu) == InsertStatus::Ok && iu == max_u64);
+        REQUIRE(umap.insert_next(b, iu) == InsertStatus::IdOverflow && iu == 0 && umap.count() == 1);
+        REQUIRE(umap.erase_matching(max_u64, a) && umap.count() == 0 && umap.heap_slot_bytes() == 0);
+    }
+
+    // Synthetic IDs via insert_exact + DuplicateKey + id==0 rejection.
+    {
+        ShardedHandleMap<std::shared_ptr<int>, 16> map(100);
+        auto v = std::make_shared<int>(100);
+        REQUIRE(map.insert_exact(0, v) == InsertStatus::IdOverflow);
+        REQUIRE(map.insert_exact(100, v) == InsertStatus::Ok);
+        REQUIRE(map.insert_exact(100, v) == InsertStatus::DuplicateKey && map.count() == 1);
+        for (uint64_t id = 900; id <= 980; ++id)
+            REQUIRE(map.insert_exact(id, std::make_shared<int>(static_cast<int>(id))) == InsertStatus::Ok);
+        REQUIRE(map.count() == 82);
+        for (uint64_t id = 900; id <= 980; ++id) {
+            auto got = map.find(id);
+            REQUIRE(got && *got == static_cast<int>(id));
+            REQUIRE(map.erase(id));
+        }
+        REQUIRE(map.erase(100) && map.count() == 0 && map.heap_slot_bytes() == 0);
+    }
+
+    // Lock-outside destruction: ~MapReentrantPayload re-enters same shard without deadlock.
+    {
+        ShardedHandleMap<std::shared_ptr<MapReentrantPayload>, 16> map(32);
+        std::atomic<int> dtors{0};
+        uint64_t id = 0;
+        {
+            auto p = std::make_shared<MapReentrantPayload>();
+            p->map = &map; p->dtor_count = &dtors;
+            REQUIRE(map.insert_next(p, id) == InsertStatus::Ok);
+            p->probe_id = id;
+        }
+        REQUIRE(dtors.load() == 0);
+        REQUIRE(map.erase(id) && dtors.load() == 1 && map.count() == 0 && map.heap_slot_bytes() == 0);
+    }
+
+    // 8-thread concurrent insert_next / find / erase_matching / for_each_locked stress.
+    {
+        ShardedHandleMap<std::shared_ptr<int>, 32> map(256);
+        std::atomic<bool> stop{false};
+        std::thread sampler([&]() {
+            while (!stop.load(std::memory_order_acquire)) {
+                size_t seen = 0;
+                map.for_each_locked([&](uint64_t, const std::shared_ptr<int> &v) noexcept {
+                    if (v) ++seen;
+                });
+                (void)seen;
+            }
+        });
+        std::vector<std::thread> workers;
+        for (int t = 0; t < 8; ++t) {
+            workers.emplace_back([&, t]() {
+                std::vector<std::pair<uint64_t, std::shared_ptr<int>>> live;
+                for (int i = 0; i < 600; ++i) {
+                    uint64_t id = 0;
+                    auto v = std::make_shared<int>(t * 10000 + i);
+                    const auto st = map.insert_next(v, id);
+                    if (st == InsertStatus::Ok) {
+                        REQUIRE(map.find(id) == v);
+                        live.emplace_back(id, std::move(v));
+                    } else {
+                        REQUIRE(st == InsertStatus::AtCapacity);
+                    }
+                    if (live.size() >= 8) {
+                        const size_t idx = static_cast<size_t>(i) % live.size();
+                        REQUIRE(map.erase_matching(live[idx].first, live[idx].second));
+                        live.erase(live.begin() + static_cast<std::ptrdiff_t>(idx));
+                    }
+                }
+                for (const auto &kv : live) REQUIRE(map.erase_matching(kv.first, kv.second));
+            });
+        }
+        for (auto &w : workers) w.join();
+        stop.store(true, std::memory_order_release);
+        sampler.join();
+        REQUIRE(map.count() == 0 && map.heap_slot_bytes() == 0);
+    }
+}
+
+void test_multithreaded_borrow_jni(JNIEnv *env) {
+    constexpr int kThreads = 8;
+    constexpr int kIters = 250;
+    std::vector<std::thread> workers;
+    workers.reserve(kThreads);
+    for (int t = 0; t < kThreads; ++t) {
+        workers.emplace_back([env, t]() {
+            mgmem_domain *dom = nullptr;
+            mgmem_domain_options_v1 opts{sizeof(opts), MGMEM_ABI_MAJOR, MGMEM_ABI_MINOR, 0,
+                MGMEM_SYSTEM, 0, 131072, 0, nullptr};
+            REQUIRE(mgmem_domain_create_v1(&opts, &dom) == MGMEM_OK);
+            mgmem_handle_v1 src_o{}, dst_o{};
+            REQUIRE(mgmem_allocate_v1(dom, 128, 64, &src_o) == MGMEM_OK);
+            REQUIRE(mgmem_allocate_v1(dom, 128, 64, &dst_o) == MGMEM_OK);
+            for (auto h : {src_o, dst_o}) {
+                mgmem_borrow_v1 init{};
+                REQUIRE(mgmem_borrow_acquire_v1(dom, h, 0, 128, MGMEM_WRITE, &init) == MGMEM_OK);
+                std::memset(init.data, static_cast<int>(0x20 + t), 128);
+                REQUIRE(mgmem_borrow_release_v1(dom, init.lease) == MGMEM_OK);
+            }
+            Owner life;
+            mgmem_domain_lifetime_v1 cb{sizeof(cb), 1, &life, &Owner::retain, &Owner::release};
+            Array write_buf{std::vector<jbyte>(64, 0)};
+            Array read_buf{std::vector<jbyte>(64, 0)};
+            for (int i = 0; i < kIters; ++i) {
+                const jbyte tag = static_cast<jbyte>((t * 17 + i) & 0x7f);
+                std::fill(write_buf.data.begin(), write_buf.data.end(), tag);
+                uint64_t tok_src = 0, tok_dst = 0, tok_cancel = 0;
+                REQUIRE(mgmem_android_borrow_register_v1(dom, &cb, src_o, 0, 64,
+                        MGMEM_WRITE, MGMEM_ANDROID_BORROW_INITIALIZED, &tok_src) == MGMEM_OK);
+                REQUIRE(mgmem_android_borrow_register_v1(dom, &cb, dst_o, 0, 64,
+                        MGMEM_WRITE, MGMEM_ANDROID_BORROW_INITIALIZED, &tok_dst) == MGMEM_OK);
+                REQUIRE(JNI_NAME(nativeClaim)(env, nullptr, static_cast<jlong>(tok_src)) == -64);
+                REQUIRE(JNI_NAME(nativeClaim)(env, nullptr, static_cast<jlong>(tok_dst)) == -64);
+                REQUIRE(JNI_NAME(nativeCopy)(env, nullptr, static_cast<jlong>(tok_src), 0,
+                        as_array(write_buf), 0, 64, JNI_TRUE) == MGMEM_OK);
+                REQUIRE(JNI_NAME(nativeTransfer)(nullptr, nullptr, static_cast<jlong>(tok_src), 0,
+                        static_cast<jlong>(tok_dst), 0, 64) == MGMEM_OK);
+                REQUIRE(JNI_NAME(nativeCopy)(env, nullptr, static_cast<jlong>(tok_dst), 0,
+                        as_array(read_buf), 0, 64, JNI_FALSE) == MGMEM_OK);
+                REQUIRE(read_buf.data.front() == tag && read_buf.data.back() == tag);
+                REQUIRE(JNI_NAME(nativeDirectBuffer)(env, nullptr, static_cast<jlong>(tok_dst), 0, 64) == direct_sentinel);
+                REQUIRE(JNI_NAME(nativeClose)(env, nullptr, static_cast<jlong>(tok_src)) == MGMEM_OK);
+                REQUIRE(JNI_NAME(nativeClose)(env, nullptr, static_cast<jlong>(tok_dst)) == MGMEM_OK);
+                if ((i & 7) == 0) {
+                    REQUIRE(mgmem_android_borrow_register_v1(dom, &cb, src_o, 0, 32,
+                            MGMEM_READ, MGMEM_ANDROID_BORROW_INITIALIZED, &tok_cancel) == MGMEM_OK);
+                    REQUIRE(mgmem_android_borrow_cancel_v1(tok_cancel) == MGMEM_OK);
+                }
+            }
+            REQUIRE(life.pins == 1);
+            REQUIRE(mgmem_release_v1(dom, src_o) == MGMEM_OK);
+            REQUIRE(mgmem_release_v1(dom, dst_o) == MGMEM_OK);
+            REQUIRE(mgmem_domain_begin_close_v1(dom) == MGMEM_OK);
+            REQUIRE(mgmem_domain_collect_v1(dom) == MGMEM_OK);
+            REQUIRE(mgmem_domain_drain_v1(dom, 0) == MGMEM_OK);
+            REQUIRE(mgmem_domain_destroy_v1(dom) == MGMEM_OK);
+        });
+    }
+    for (auto &w : workers) w.join();
+}
 }
 
 int main() {
@@ -436,5 +694,7 @@ int main() {
         REQUIRE(JNI_NAME(nativeClose)(env,nullptr,tid)==MGMEM_STALE_HANDLE && failing_releases==prev_fails+2);
         // Quarantined domain/entries intentionally remain intact until process exit.
     }
+    test_sharded_handle_map();
+    test_multithreaded_borrow_jni(env);
     std::puts("borrow_jni_host: PASS");
 }

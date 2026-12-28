@@ -625,6 +625,13 @@ class RunnerContracts(unittest.TestCase):
                 subject.write_export(root, b'replacement', b'{"state":"PASS"}', ['private-needle'])
             self.assertEqual((root / 'export' / subject.EXPORT_ARCHIVE).read_bytes(), b'candidate')
 
+    def test_host_failure_codes_include_preflight_root_and_output_codes(self):
+        for code in ('output_not_fresh_dist_archive', 'build_root_outside_workspace', 'dist_root_outside_workspace'):
+            with self.subTest(code=code):
+                self.assertIn(code, subject.HOST_FAILURE_CODES)
+                self.assertEqual(subject.safe_builder_code(code), code)
+        self.assertEqual(subject.safe_builder_code('arbitrary_unlisted_reason'), 'UNKNOWN_BUILDER_REASON')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -14,9 +14,21 @@ add_library(mgmem_borrow_fixture SHARED
   "${ROOT}/src/mgmem.cpp" "${ROOT}/adapters/android/native/borrow_jni.cpp"
   "${ROOT}/tests/android_borrow/borrow_fixture.cpp")
 target_compile_features(mgmem_borrow_fixture PRIVATE cxx_std_17)
-target_include_directories(mgmem_borrow_fixture PRIVATE "${ROOT}/include" ${JNI_INCLUDE_DIRS})
+target_include_directories(mgmem_borrow_fixture PRIVATE "${ROOT}/include")
+target_include_directories(mgmem_borrow_fixture SYSTEM PRIVATE ${JNI_INCLUDE_DIRS})
 target_link_libraries(mgmem_borrow_fixture PRIVATE Threads::Threads)
+if(MSVC)
+  target_compile_options(mgmem_borrow_fixture PRIVATE /W4 /permissive- /utf-8)
+else()
+  target_compile_options(mgmem_borrow_fixture PRIVATE -Wall -Wextra -Wpedantic)
+endif()
 add_library(mgmem_pressure_jni SHARED stub.cpp)
+target_compile_features(mgmem_pressure_jni PRIVATE cxx_std_17)
+if(MSVC)
+  target_compile_options(mgmem_pressure_jni PRIVATE /W4 /permissive- /utf-8)
+else()
+  target_compile_options(mgmem_pressure_jni PRIVATE -Wall -Wextra -Wpedantic)
+endif()
 
 set(JAVA_CLASSES "${CMAKE_CURRENT_BINARY_DIR}/classes")
 set(JAVA_SOURCES

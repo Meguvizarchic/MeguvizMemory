@@ -556,6 +556,11 @@ class EndToEndFakeTests(unittest.TestCase):
         self.child.terminate.assert_called_once_with()
         self.assertIn('KEEP_SCREEN_ON_POSSIBLE', receipt['foreground_window_state'])
 
+    def test_helpers_locked_and_armeabi_v7a_supported(self):
+        self.assertIn('tools/_android_probe_common.py', subject.builder.SOURCES)
+        self.assertIn('tools/_android_round_common.py', subject.builder.SOURCES)
+        self.assertIn('armeabi-v7a', subject.common.SUPPORTED_ABIS)
+
 
 if __name__ == '__main__':
     unittest.main()

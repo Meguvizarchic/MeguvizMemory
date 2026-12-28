@@ -15,6 +15,7 @@
 #include <cstdint>
 #if !defined(_WIN32)
 #include <fcntl.h>
+#endif
 #include <linux/sync_file.h>
 #include <poll.h>
 #include <sys/ioctl.h>
@@ -25,6 +26,7 @@ inline void close_fd(int fd) noexcept {
     if (fd >= 0) (void)::close(fd);
 }
 
+#if !defined(_WIN32)
 inline int dup_fd_cloexec(int fd) noexcept {
     if (fd < 0) return -1;
 #if defined(F_DUPFD_CLOEXEC)
@@ -33,6 +35,7 @@ inline int dup_fd_cloexec(int fd) noexcept {
     return ::dup(fd);
 #endif
 }
+#endif
 
 inline int call_ioctl(int fd, unsigned long request, void *data) noexcept {
 #if defined(__ANDROID__)
@@ -72,7 +75,7 @@ int sync_file_probe_impl(int fd, Ioctl inspect) noexcept {
     if (errno == EINTR) return 2;
     if (errno != ENOTTY) return -1;
     legacy_fence_buffer legacy{};
-    legacy.header.length = sizeof(legacy);
+    legacy.header.length = static_cast<uint32_t>(sizeof(legacy));
     errno = 0;
     if (inspect(fd, legacy_info_ioctl, &legacy) != 0)
         return errno == EINTR ? 2 : -1;
@@ -117,7 +120,7 @@ int sync_file_wait_impl(int fd, int timeout_ms, Now now, Poll poll_once, Ioctl i
             }
             for (;;) {
                 legacy_fence_buffer info{};
-                info.header.length = sizeof(info);
+                info.header.length = static_cast<uint32_t>(sizeof(info));
                 errno = 0;
                 const int result = inspect(fd, legacy_info_ioctl, &info);
                 if (result == 0) {
@@ -146,5 +149,4 @@ inline int sync_file_wait(int fd, int timeout_ms) noexcept {
         [](int value, unsigned long request, void *data) { return call_ioctl(value, request, data); });
 }
 }
-#endif // !defined(_WIN32)
 #endif

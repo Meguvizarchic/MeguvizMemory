@@ -128,6 +128,12 @@ def run(args):
     bad_receipt('incorrect-input', lambda x: x.update(input_sha256='0'*64))
     bad_receipt('capture-incomplete', lambda x: x.update(trace_status='INCOMPLETE'))
     bad_receipt('invalid-hash', lambda x: x.update(trace_sha256='not-hash'))
+    try:
+        replay.strict_json('[' * 32700 + ']' * 32700)
+        raise AssertionError('deeply nested json was accepted')
+    except ValueError as error:
+        assert str(error) == 'invalid_json_depth', error
+        negative += 1
 
     captured_report = json.loads((base/'capture.stdout').read_text(encoding='utf-8'))
     parameters = (original_receipt['width'], original_receipt['height'], original_receipt['frames'],

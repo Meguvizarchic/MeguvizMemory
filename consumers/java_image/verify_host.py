@@ -85,6 +85,7 @@ def main():
         'pressure_core':'adapters/android/native/pressure.cpp',
         'pressure_jni':'adapters/android/native/pressure_jni.cpp',
         'borrow_jni':'adapters/android/native/borrow_jni.cpp',
+        'jni_handle_map':'adapters/android/native/jni_handle_map.hpp',
         'workspace_jni':'adapters/android/native/workspace_jni.cpp',
         'host_jni_cmake':'consumers/java_image/runtime/CMakeLists.txt',
         'consumer_cmake':'consumers/java_image/CMakeLists.txt',

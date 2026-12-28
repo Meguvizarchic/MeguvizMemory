@@ -174,6 +174,57 @@ class ManagedProbeBuilderTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'aar_closure_invalid'):
                 subject.candidate_inputs(cand, ev, abi)
 
+    def test_direct_manifest_mode_and_armeabi_v7a_elf32(self):
+        import struct
+        abi = 'armeabi-v7a'
+        elf = bytearray(512); elf[:4] = b'\x7fELF'; elf[4] = 1; elf[5] = 1
+        struct.pack_into('<HH', elf, 16, 3, 40)
+        struct.pack_into('<I', elf, 28, 52); struct.pack_into('<I', elf, 32, 128)
+        struct.pack_into('<HH', elf, 42, 32, 1); struct.pack_into('<HHH', elf, 46, 40, 2, 1)
+        struct.pack_into('<IIIIIIII', elf, 52, 1, 0, 0, 0, 128, 128, 5, 16384)
+        names = b'\x00.shstrtab\x00'; elf[320:320 + len(names)] = names
+        struct.pack_into('<IIIIIIIIII', elf, 168, 1, 3, 0, 0, 320, len(names), 0, 0, 1, 0)
+        elf_bytes = bytes(elf)
+        rules = (subject.ROOT / 'adapters/android/consumer-rules.pro').read_bytes()
+        local_records = {}
+        for klass in subject.NATIVE_CLASSES:
+            rel = subject.common.JAVA_BASE + klass + '.java'
+            local_records[rel] = subject.common.file_identity(subject.ROOT / rel)
+
+        def make_zip(entries):
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, 'w') as zf:
+                for k, v in entries.items():
+                    zf.writestr(k, v)
+            return buf.getvalue()
+
+        aar = make_zip({'AndroidManifest.xml': b'<manifest/>', 'R.txt': b'', 'classes.jar': b'jar32',
+                        'proguard.txt': rules, 'META-INF/NOTICE-LLVM.txt': b'llvm',
+                        'META-INF/LICENSE': b'agpl', 'META-INF/LICENSE-APACHENC': b'apache',
+                        'META-INF/NOTICE': b'notice', f'jni/{abi}/libmgmem.so': elf_bytes,
+                        f'jni/{abi}/libmgmem_pressure_jni.so': elf_bytes})
+        sdk = make_zip({'lib/libmgmem.so': elf_bytes, 'lib/libmgmem_pressure_jni.so': elf_bytes})
+        source = {'source_lock_sha256': 'a' * 64, 'local_source_set_sha256': 'b' * 64,
+                  'local_source_count': len(local_records), 'local_source_records': local_records}
+        manifest = {'schema_version': 1, 'state': 'SCOPED_ENGINEERING_CANDIDATE_STATIC_ONLY',
+                    'source': source, 'profiles': {abi: {
+                        'aar': {'bytes': len(aar), 'sha256': subject.digest(aar)},
+                        'sdk': {'bytes': len(sdk), 'sha256': subject.digest(sdk)},
+                        'jni_native_declaration_count': 39}}}
+        with tempfile.TemporaryDirectory() as temp:
+            cand = Path(temp) / 'candidate.zip'
+            cand.write_bytes(make_zip({f'android/{abi}/MeguvizMemory.aar': aar,
+                                       f'android/{abi}/MeguvizMemory-sdk.zip': sdk,
+                                       'SOURCE.json': json.dumps(source).encode('utf-8'),
+                                       'MANIFEST.json': json.dumps(manifest).encode('utf-8')}))
+            cand_sha = subject.digest(cand.read_bytes())
+            parsed = subject.candidate_inputs(cand, None, abi, expected_sha256=cand_sha)
+            self.assertIsNone(parsed[2])
+            self.assertEqual(parsed[5], b'jar32')
+            self.assertEqual(parsed[0]['android']['profiles'][abi]['jni_native_declaration_count'], 39)
+            with self.assertRaisesRegex(ValueError, 'candidate_identity_mismatch'):
+                subject.candidate_inputs(cand, None, abi, expected_sha256='0' * 64)
+
 
 if __name__ == '__main__':
     unittest.main()

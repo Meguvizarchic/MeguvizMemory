@@ -94,7 +94,7 @@ extern "C" mgmem_transfer_result mgmem_stage_send(mgmem_stage *stage, const mgme
     } else {
         result.status = MGMEM_OK;
     }
-    stage->in_flight.fetch_sub(1, std::memory_order_release);
+    stage->in_flight.fetch_sub(1, std::memory_order_acq_rel);
     return result;
 }
 
@@ -106,6 +106,15 @@ extern "C" MgcStatus mgmem_stage_map(mgmem_stage *stage, void **data, uint64_t *
     if (stage->mapped || stage->in_flight.load(std::memory_order_acquire) != 0) return MGC_BUSY;
     const auto status = mgc_lease_map(stage->host, data, bytes);
     if (status == MGC_SUCCESS) {
+        if (!*data || *bytes != stage->bytes) {
+            *data = nullptr;
+            *bytes = 0;
+            if (mgc_lease_unmap(stage->host) != MGC_SUCCESS) {
+                /* Unconfirmed rollback: keep mapped set so send/close stay blocked. */
+                stage->mapped = true;
+            }
+            return MGC_INTERNAL_ERROR;
+        }
         stage->mapped = true;
     } else {
         *data = nullptr;

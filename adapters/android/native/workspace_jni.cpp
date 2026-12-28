@@ -15,7 +15,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
-#include <map>
+#include "jni_handle_map.hpp"
 #include <memory>
 #include <mutex>
 #include <new>
@@ -87,12 +87,13 @@ struct CloseGuard {
 };
 
 struct Registry {
-    std::mutex mutex;
-    std::map<u64, std::shared_ptr<Domain>> domains;
-    std::map<u64, std::shared_ptr<Owner>> owners;
-    std::map<u64, std::shared_ptr<CloseGuard>> guards;
-    u64 next_domain = 1, next_owner = 1, next_guard = 1;
-    std::atomic<unsigned> workers{0}, pins{0};
+    mgmem_jni_detail::ShardedHandleMap<std::shared_ptr<Domain>, 8> domains{max_domains, max_id};
+    mgmem_jni_detail::ShardedHandleMap<std::shared_ptr<Owner>, 32> owners{max_owners, max_id};
+    mgmem_jni_detail::ShardedHandleMap<std::shared_ptr<CloseGuard>, 32> guards{max_close_guards, max_id};
+    unsigned char counters_pad_[64]{};
+    std::atomic<unsigned> workers{0};
+    unsigned char workers_pad_[64]{};
+    std::atomic<unsigned> pins{0};
 };
 
 // Registry and quarantined records deliberately survive until process exit.
@@ -164,48 +165,27 @@ bool reserve(std::atomic<unsigned> &counter, unsigned maximum) noexcept {
 }
 
 std::shared_ptr<Domain> domain_for(jlong id) {
-    if (id <= 0) return {};
-    auto &r = registry();
-    std::lock_guard<std::mutex> lock(r.mutex);
-    const auto found = r.domains.find(static_cast<u64>(id));
-    return found == r.domains.end() ? nullptr : found->second;
+    return id > 0 ? registry().domains.find(static_cast<u64>(id)) : nullptr;
 }
 
 std::shared_ptr<Owner> owner_for(jlong id) {
-    if (id <= 0) return {};
-    auto &r = registry();
-    std::lock_guard<std::mutex> lock(r.mutex);
-    const auto found = r.owners.find(static_cast<u64>(id));
-    return found == r.owners.end() ? nullptr : found->second;
+    return id > 0 ? registry().owners.find(static_cast<u64>(id)) : nullptr;
 }
 
 std::shared_ptr<CloseGuard> guard_for(jlong id) {
-    if (id <= 0) return {};
-    auto &r = registry();
-    std::lock_guard<std::mutex> lock(r.mutex);
-    const auto found = r.guards.find(static_cast<u64>(id));
-    return found == r.guards.end() ? nullptr : found->second;
+    return id > 0 ? registry().guards.find(static_cast<u64>(id)) : nullptr;
 }
 
 void erase_domain(u64 id, const std::shared_ptr<Domain> &d) {
-    auto &r = registry();
-    std::lock_guard<std::mutex> lock(r.mutex);
-    const auto found = r.domains.find(id);
-    if (found != r.domains.end() && found->second == d) r.domains.erase(found);
+    registry().domains.erase_matching(id, d);
 }
 
 void erase_owner(u64 id, const std::shared_ptr<Owner> &o) {
-    auto &r = registry();
-    std::lock_guard<std::mutex> lock(r.mutex);
-    const auto found = r.owners.find(id);
-    if (found != r.owners.end() && found->second == o) r.owners.erase(found);
+    registry().owners.erase_matching(id, o);
 }
 
 void erase_guard(u64 id, const std::shared_ptr<CloseGuard> &guard) {
-    auto &r = registry();
-    std::lock_guard<std::mutex> lock(r.mutex);
-    const auto found = r.guards.find(id);
-    if (found != r.guards.end() && found->second == guard) r.guards.erase(found);
+    registry().guards.erase_matching(id, guard);
 }
 
 void quarantine(const std::shared_ptr<Domain> &d, mgmem_status status) noexcept {
@@ -581,13 +561,12 @@ extern "C" JNIEXPORT jlong JNICALL JNI_NAME(nativeCreate)(JNIEnv *env, jclass, j
     u64 id = 0;
     try {
         d = std::make_shared<Domain>();
-        auto &r = registry();
         {
-            std::lock_guard<std::mutex> lock(r.mutex);
-            if (r.domains.size() >= max_domains) return failed(managed_domain_limit);
-            if (r.next_domain > max_id) return failed(MGMEM_OVERFLOW);
-            id = r.next_domain++;
-            r.domains.emplace(id, d);
+            const auto inserted = registry().domains.insert_next(d, id);
+            if (inserted == mgmem_jni_detail::InsertStatus::AtCapacity) return failed(managed_domain_limit);
+            if (inserted == mgmem_jni_detail::InsertStatus::IdOverflow) return failed(MGMEM_OVERFLOW);
+            if (inserted == mgmem_jni_detail::InsertStatus::OutOfMemory) return failed(MGMEM_OUT_OF_MEMORY);
+            if (inserted != mgmem_jni_detail::InsertStatus::Ok) return failed(MGMEM_PROVIDER_ERROR);
         }
         const mgmem_domain_options_v1 options{sizeof(options), MGMEM_ABI_MAJOR, MGMEM_ABI_MINOR, 0,
             arena ? MGMEM_ARENA : MGMEM_SYSTEM, 0, static_cast<u64>(budget), static_cast<u64>(chunk), nullptr};
@@ -650,13 +629,12 @@ extern "C" JNIEXPORT jlong JNICALL JNI_NAME(nativeAllocate)(JNIEnv *env, jclass,
         (void)env;
 #endif
         owner = std::make_shared<Owner>(); owner->domain = d; owner->bytes = static_cast<u64>(bytes);
-        auto &r = registry();
         {
-            std::lock_guard<std::mutex> lock(r.mutex);
-            if (r.owners.size() >= max_owners) return failed(managed_owner_limit);
-            if (r.next_owner > max_id) return failed(MGMEM_OVERFLOW);
-            id = r.next_owner++;
-            r.owners.emplace(id, owner);
+            const auto inserted = registry().owners.insert_next(owner, id);
+            if (inserted == mgmem_jni_detail::InsertStatus::AtCapacity) return failed(managed_owner_limit);
+            if (inserted == mgmem_jni_detail::InsertStatus::IdOverflow) return failed(MGMEM_OVERFLOW);
+            if (inserted == mgmem_jni_detail::InsertStatus::OutOfMemory) return failed(MGMEM_OUT_OF_MEMORY);
+            if (inserted != mgmem_jni_detail::InsertStatus::Ok) return failed(MGMEM_PROVIDER_ERROR);
             published = true;
         }
         core_entered = true;
@@ -717,7 +695,7 @@ extern "C" JNIEXPORT jint JNICALL JNI_NAME(nativeSetBudget)(JNIEnv *, jclass, jl
     if (bytes < 0) return MGMEM_INVALID_ARGUMENT;
     std::shared_ptr<Domain> d;
     try {
-        d = domain_for(id); BudgetCall op(d); if (!op.admitted) return op.status;
+        d = domain_for(id); BudgetCall op(d); if (!op.admitted) return static_cast<jint>(op.status);
 #if defined(MGMEM_MANAGED_TESTING)
         wait_test_gate(pressure_budget_gate);
 #endif
@@ -725,7 +703,7 @@ extern "C" JNIEXPORT jint JNICALL JNI_NAME(nativeSetBudget)(JNIEnv *, jclass, jl
         const auto status = op.direct ? mgmem_domain_set_budget_v1(d->native, static_cast<u64>(bytes)) :
             mgmem_pressure_set_manual_budget_v2(op.controller, static_cast<u64>(bytes), &sequence);
         if (status == MGMEM_PROVIDER_ERROR) quarantine(d, status);
-        return status;
+        return static_cast<jint>(status);
     } catch (...) { quarantine(d, MGMEM_PROVIDER_ERROR); return MGMEM_PROVIDER_ERROR; }
 }
 
@@ -1035,7 +1013,7 @@ extern "C" JNIEXPORT jlong JNICALL JNI_NAME(nativeBorrow)(JNIEnv *env, jclass, j
 }
 
 extern "C" JNIEXPORT jint JNICALL JNI_NAME(nativeCancel)(JNIEnv *, jclass, jlong id) {
-    try { return id > 0 ? mgmem_android_borrow_cancel_v1(static_cast<u64>(id)) : MGMEM_INVALID_ARGUMENT; }
+    try { return static_cast<jint>(id > 0 ? mgmem_android_borrow_cancel_v1(static_cast<u64>(id)) : MGMEM_INVALID_ARGUMENT); }
     catch (...) { return MGMEM_PROVIDER_ERROR; }
 }
 
@@ -1057,13 +1035,13 @@ extern "C" JNIEXPORT jlong JNICALL JNI_NAME(nativeGuardEnter)(JNIEnv *env, jclas
         (void)env;
 #endif
         guard = std::make_shared<CloseGuard>(); guard->domain = d;
-        auto &r = registry();
         {
-            std::lock_guard<std::mutex> lock(r.mutex);
-            if (r.guards.size() >= max_close_guards) return failed(managed_guard_limit);
-            if (r.next_guard > max_id) return failed(MGMEM_OVERFLOW);
-            guard_id = r.next_guard++;
-            r.guards.emplace(guard_id, guard); published = true;
+            const auto inserted = registry().guards.insert_next(guard, guard_id);
+            if (inserted == mgmem_jni_detail::InsertStatus::AtCapacity) return failed(managed_guard_limit);
+            if (inserted == mgmem_jni_detail::InsertStatus::IdOverflow) return failed(MGMEM_OVERFLOW);
+            if (inserted == mgmem_jni_detail::InsertStatus::OutOfMemory) return failed(MGMEM_OUT_OF_MEMORY);
+            if (inserted != mgmem_jni_detail::InsertStatus::Ok) return failed(MGMEM_PROVIDER_ERROR);
+            published = true;
         }
         mgmem_status status = MGMEM_OK;
         {
@@ -1147,7 +1125,7 @@ extern "C" JNIEXPORT jint JNICALL JNI_NAME(nativeRelease)(JNIEnv *env, jclass, j
     std::shared_ptr<Domain> d;
     try {
         owner = owner_for(id); if (!owner) return MGMEM_STALE_HANDLE;
-        d = owner->domain; Operation op(d, true); if (!op.admitted) return op.status;
+        d = owner->domain; Operation op(d, true); if (!op.admitted) return static_cast<jint>(op.status);
         mgmem_handle_v1 handle{};
         {
             std::lock_guard<std::mutex> lock(owner->mutex);
@@ -1158,7 +1136,7 @@ extern "C" JNIEXPORT jint JNICALL JNI_NAME(nativeRelease)(JNIEnv *env, jclass, j
         // Release owner->mutex before calling core release (which may free/deallocate).
         // Any failed release consumes the handle and quarantines the domain.
         const auto status = mgmem_release_v1(d->native, handle);
-        if (status != MGMEM_OK) { quarantine(d, status); return status; }
+        if (status != MGMEM_OK) { quarantine(d, status); return static_cast<jint>(status); }
         erase_owner(static_cast<u64>(id), owner);
         // Decrement d->owners together with d->inflight in ~Operation() under one lock.
         op.release_owner = true;
@@ -1218,7 +1196,7 @@ extern "C" JNIEXPORT jint JNICALL JNI_NAME(nativeFailure)(JNIEnv *, jclass, jlon
 #endif
         auto d = domain_for(id); if (!d) return MGMEM_STALE_HANDLE;
         std::lock_guard<std::mutex> lock(d->mutex);
-        return d->failure == MGMEM_OK && d->emergency.load(std::memory_order_acquire) ? MGMEM_PROVIDER_ERROR : d->failure;
+        return static_cast<jint>(d->failure == MGMEM_OK && d->emergency.load(std::memory_order_acquire) ? MGMEM_PROVIDER_ERROR : d->failure);
     } catch (...) { return MGMEM_PROVIDER_ERROR; }
 }
 
@@ -1326,16 +1304,13 @@ extern "C" JNIEXPORT jlongArray JNICALL JNI_NAME(nativeRuntimeCounts)(JNIEnv *en
     try {
         auto &r = registry();
         jlong values[7]{};
-        {
-            std::lock_guard<std::mutex> lock(r.mutex);
-            values[0] = static_cast<jlong>(r.domains.size());
-            values[1] = static_cast<jlong>(r.owners.size());
-            values[6] = static_cast<jlong>(r.guards.size());
-            for (const auto &item : r.domains) {
-                if (!item.second->claimed.load(std::memory_order_acquire)) ++values[4];
-                if (item.second->emergency.load(std::memory_order_acquire)) ++values[5];
-            }
-        }
+        values[0] = static_cast<jlong>(r.domains.count());
+        values[1] = static_cast<jlong>(r.owners.count());
+        values[6] = static_cast<jlong>(r.guards.count());
+        r.domains.for_each_locked([&](u64, const std::shared_ptr<Domain> &d) noexcept {
+            if (!d->claimed.load(std::memory_order_acquire)) ++values[4];
+            if (d->emergency.load(std::memory_order_acquire)) ++values[5];
+        });
         values[2] = static_cast<jlong>(r.pins.load(std::memory_order_acquire));
         values[3] = static_cast<jlong>(r.workers.load(std::memory_order_acquire));
         auto result = env->NewLongArray(7);

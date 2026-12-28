@@ -92,6 +92,8 @@ if (domain.state() == ManagedMemoryDomain.CLOSED) domain.forgetClosed();
      `python tools/snapshot_feedback.py --shadow shadow-<site>.json --snapshot snapshot.json --mode arena`
 2. **本库宿主自检参考命令**（Windows MSVC 环境先经 `tools/host-build.cmd` 或已配置 toolchain）：
    - 核心与测试：`cmake -S . -B build/core -DCMAKE_BUILD_TYPE=Release && cmake --build build/core --config Release && ctest --test-dir build/core -C Release --output-on-failure`
+   - 公开头文件矩阵：`python3 tools/verify_public_headers.py`（C99–17 / C++17–23 / `-fno-exceptions -fno-rtti` / OOM 与宏污染门禁）
+   - 多适配器桥接验证：`python3 tools/verify_adapters.py --help`（外部真实 SDK 前缀驱动）或 `python3 tools/verify_adapters_mock_ci.py`（零污染临时目录 Mock-SDK 合同检查，结果限定 `CI_MOCK_SDK_CONTRACT_ONLY`）
    - 评估工具链：`python tools/test_run_adoption.py` 与 `python tools/run_adoption.py --inventory ALLOCATION_SITES.json --policy ALLOCATION_POLICY.json --out-dir build/adoption-check`
    - Android Java 生命周期回归：`python tools/verify_android_pressure.py --out-dir build/pressure-java-ci --receipt build/pressure-java-ci/receipt.json`
 3. **交付摘要要求**：向用户汇报时明确列出已迁移的分配点及选型依据、实际接入的 SDK/AAR 版本与 Target、回退开关或步骤、实际运行过的测试命令与结果；若记录资源指标，将耗时、底层申请次数、逻辑 `backing_bytes` 与进程 `RSS/PSS` 分栏说明，不把工具预览或宿主 stub 测试当成真机性能结论。

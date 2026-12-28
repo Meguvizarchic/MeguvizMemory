@@ -9,7 +9,7 @@ set(_host_bridge_saved_libraries "${CMAKE_REQUIRED_LIBRARIES}")
 set(CMAKE_REQUIRED_LIBRARIES MeguvizCompute::core)
 unset(MGC_HAS_HOST_IMPORT CACHE)
 check_cxx_source_compiles("#include <meguviz/compute.h>
-int main() { return (int)mgc_resource_import_host_v1(nullptr, nullptr, nullptr, nullptr); }" MGC_HAS_HOST_IMPORT)
+int main() { return static_cast<int>(mgc_resource_import_host_v1(nullptr, nullptr, nullptr, nullptr)); }" MGC_HAS_HOST_IMPORT)
 set(CMAKE_REQUIRED_LIBRARIES "${_host_bridge_saved_libraries}")
 unset(_host_bridge_saved_libraries)
 if(NOT MGC_HAS_HOST_IMPORT)
@@ -24,7 +24,7 @@ target_include_directories(mgmem_compute_host_bridge PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 target_link_libraries(mgmem_compute_host_bridge PUBLIC MeguvizMemory::mgmem MeguvizCompute::core)
-set_target_properties(mgmem_compute_host_bridge PROPERTIES EXPORT_NAME host_bridge CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON)
+set_target_properties(mgmem_compute_host_bridge PROPERTIES EXPORT_NAME host_bridge CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON VISIBILITY_INLINES_HIDDEN ON)
 add_library(MeguvizMemoryComputeHostBridge::host_bridge ALIAS mgmem_compute_host_bridge)
 install(TARGETS mgmem_compute_host_bridge EXPORT MeguvizMemoryComputeHostBridgeTargets ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
 install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
@@ -37,6 +37,13 @@ write_basic_package_version_file(${CMAKE_CURRENT_BINARY_DIR}/MeguvizMemoryComput
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/MeguvizMemoryComputeHostBridgeConfig.cmake
   ${CMAKE_CURRENT_BINARY_DIR}/MeguvizMemoryComputeHostBridgeConfigVersion.cmake
   DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/MeguvizMemoryComputeHostBridge)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../LICENSE")
+  install(FILES
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../LICENSE"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../LICENSE-APACHENC"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../NOTICE"
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/MeguvizMemoryComputeHostBridge/licenses)
+endif()
 option(MGMEM_COMPUTE_HOST_BRIDGE_BUILD_TESTS "Build scoped host-resource bridge tests" ON)
 if(MGMEM_COMPUTE_HOST_BRIDGE_BUILD_TESTS)
   enable_testing()
@@ -90,8 +97,9 @@ if(MGMEM_COMPUTE_HOST_BRIDGE_BUILD_TESTS)
     "$<$<CXX_COMPILER_ID:MSVC>:/W4;/permissive-;/utf-8>"
     "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
   set_target_properties(mgmem_compute_stage_fake PROPERTIES CXX_EXTENSIONS OFF)
-  target_include_directories(mgmem_compute_stage_fake PRIVATE include)
-  target_link_libraries(mgmem_compute_stage_fake PRIVATE MeguvizMemory::mgmem MeguvizCompute::core)
+  target_include_directories(mgmem_compute_stage_fake PRIVATE include
+    $<TARGET_PROPERTY:MeguvizCompute::core,INTERFACE_INCLUDE_DIRECTORIES>)
+  target_link_libraries(mgmem_compute_stage_fake PRIVATE MeguvizMemory::mgmem)
   add_test(NAME compute_stage_fake COMMAND mgmem_compute_stage_fake)
   set_tests_properties(compute_stage_fake PROPERTIES TIMEOUT 30)
 endif()

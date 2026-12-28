@@ -15,7 +15,7 @@ target_include_directories(mgmem_compute_read_bridge PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 target_link_libraries(mgmem_compute_read_bridge PUBLIC MeguvizMemory::mgmem MeguvizCompute::core)
-set_target_properties(mgmem_compute_read_bridge PROPERTIES EXPORT_NAME read_bridge CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON)
+set_target_properties(mgmem_compute_read_bridge PROPERTIES EXPORT_NAME read_bridge CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON VISIBILITY_INLINES_HIDDEN ON)
 add_library(MeguvizMemoryComputeReadBridge::read_bridge ALIAS mgmem_compute_read_bridge)
 
 option(MGMEM_COMPUTE_BRIDGE_BUILD_ARENA "Build the optional arena import bridge when supported by the Memory SDK" ON)
@@ -25,7 +25,7 @@ if(MGMEM_COMPUTE_BRIDGE_BUILD_ARENA)
   set(CMAKE_REQUIRED_LIBRARIES MeguvizMemory::mgmem)
   unset(_mgmem_has_checked_arena_import CACHE)
   check_cxx_source_compiles("#include <mgmem/mgmem.h>
-int main() { return (int)mgmem_import_external_arena_checked_v1(nullptr, nullptr, nullptr) + (MGMEM_CAP_ARENA_EXTERNAL_IMPORT != 0); }"
+int main() { return static_cast<int>(mgmem_import_external_arena_checked_v1(nullptr, nullptr, nullptr)) + (MGMEM_CAP_ARENA_EXTERNAL_IMPORT != 0); }"
     _mgmem_has_checked_arena_import)
   set(CMAKE_REQUIRED_LIBRARIES "${_mgmem_saved_required_libraries}")
   unset(_mgmem_saved_required_libraries)
@@ -37,7 +37,7 @@ int main() { return (int)mgmem_import_external_arena_checked_v1(nullptr, nullptr
       "$<$<CXX_COMPILER_ID:MSVC>:/W4;/permissive-;/utf-8>"
       "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
     target_link_libraries(mgmem_compute_arena_read_bridge PUBLIC mgmem_compute_read_bridge)
-    set_target_properties(mgmem_compute_arena_read_bridge PROPERTIES EXPORT_NAME arena_read_bridge CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON)
+    set_target_properties(mgmem_compute_arena_read_bridge PROPERTIES EXPORT_NAME arena_read_bridge CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON VISIBILITY_INLINES_HIDDEN ON)
     add_library(MeguvizMemoryComputeReadBridge::arena_read_bridge ALIAS mgmem_compute_arena_read_bridge)
   endif()
 endif()
@@ -57,6 +57,13 @@ write_basic_package_version_file(${CMAKE_CURRENT_BINARY_DIR}/MeguvizMemoryComput
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/MeguvizMemoryComputeReadBridgeConfig.cmake
   ${CMAKE_CURRENT_BINARY_DIR}/MeguvizMemoryComputeReadBridgeConfigVersion.cmake
   DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/MeguvizMemoryComputeReadBridge)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../LICENSE")
+  install(FILES
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../LICENSE"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../LICENSE-APACHENC"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../NOTICE"
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/MeguvizMemoryComputeReadBridge/licenses)
+endif()
 
 option(MGMEM_COMPUTE_BRIDGE_BUILD_TESTS "Build scoped real-SDK bridge tests" ON)
 if(MGMEM_COMPUTE_BRIDGE_BUILD_TESTS)

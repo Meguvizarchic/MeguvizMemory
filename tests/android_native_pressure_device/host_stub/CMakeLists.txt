@@ -8,11 +8,23 @@ get_filename_component(ROOT "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
 add_library(mgmem_pressure_jni SHARED "${ROOT}/src/mgmem.cpp"
   "${ROOT}/adapters/android/native/pressure.cpp" "${ROOT}/adapters/android/native/pressure_jni.cpp")
 target_compile_features(mgmem_pressure_jni PRIVATE cxx_std_17)
-target_include_directories(mgmem_pressure_jni PRIVATE "${ROOT}/include" ${JNI_INCLUDE_DIRS})
+target_include_directories(mgmem_pressure_jni PRIVATE "${ROOT}/include")
+target_include_directories(mgmem_pressure_jni SYSTEM PRIVATE ${JNI_INCLUDE_DIRS})
 target_link_libraries(mgmem_pressure_jni PRIVATE Threads::Threads)
+if(MSVC)
+  target_compile_options(mgmem_pressure_jni PRIVATE /W4 /permissive- /utf-8)
+else()
+  target_compile_options(mgmem_pressure_jni PRIVATE -Wall -Wextra -Wpedantic)
+endif()
 # A separate process loads only this fake JNI library for an incomplete path.
 add_library(mgmem_pressure_jni_failure SHARED "${ROOT}/tests/android_pressure_close/fake_pressure_jni.cpp")
-target_include_directories(mgmem_pressure_jni_failure PRIVATE ${JNI_INCLUDE_DIRS})
+target_compile_features(mgmem_pressure_jni_failure PRIVATE cxx_std_17)
+target_include_directories(mgmem_pressure_jni_failure SYSTEM PRIVATE ${JNI_INCLUDE_DIRS})
+if(MSVC)
+  target_compile_options(mgmem_pressure_jni_failure PRIVATE /W4 /permissive- /utf-8)
+else()
+  target_compile_options(mgmem_pressure_jni_failure PRIVATE -Wall -Wextra -Wpedantic)
+endif()
 set_target_properties(mgmem_pressure_jni_failure PROPERTIES OUTPUT_NAME mgmem_pressure_jni
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/fake"
   LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/fake"

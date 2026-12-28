@@ -1,3 +1,23 @@
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+import java.io.File
+import java.security.MessageDigest
+import java.util.zip.ZipFile
+import javax.inject.Inject
+import org.gradle.api.DefaultTask
+import org.gradle.api.file.ArchiveOperations
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.file.FileSystemOperations
+import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.tasks.InputFile
+import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
+import org.gradle.api.tasks.TaskAction
+import org.gradle.api.tasks.bundling.AbstractArchiveTask
+import org.gradle.api.tasks.bundling.Jar
+import org.gradle.api.tasks.bundling.Zip
+
 plugins {
     alias(libs.plugins.android.library)
     `maven-publish`
@@ -5,16 +25,24 @@ plugins {
 }
 
 val publicationVersion = providers.gradleProperty("meguviz.version").orElse("1.2.2")
+version = publicationVersion.get()
 val centralStagingDir = providers.gradleProperty("centralStagingDir").orElse("../../build/central-staging")
 val signCentral = providers.gradleProperty("meguviz.sign").map {
     require(it == "true" || it == "false") { "meguviz.sign must be true or false" }
     it == "true"
 }.orElse(false)
+val signingKey = providers.gradleProperty("signingKey")
+    .orElse(providers.environmentVariable("SIGNING_KEY"))
+val signingKeyId = providers.gradleProperty("signingKeyId")
+    .orElse(providers.environmentVariable("SIGNING_KEY_ID"))
+val signingPassword = providers.gradleProperty("signingPassword")
+    .orElse(providers.environmentVariable("SIGNING_PASSWORD"))
 
 // The universal AAR is produced by the repository's frozen candidate tool
 // (tools/merge_android_candidate_aar.py), never rebuilt inside Gradle.
-val mergedAarFile = rootProject.file("../../dist/MeguvizMemory-universal.aar")
+val mergedAarFile = rootProject.file("../../build/android-universal/MeguvizMemory-universal.aar")
 val mergeScriptFile = rootProject.file("../../tools/merge_android_candidate_aar.py")
+val cmakeListsFile = rootProject.file("../../CMakeLists.txt")
 val includeDir = rootProject.file("../../include")
 val javaSourceDir = rootProject.file("../../adapters/android/java")
 val consumerRulesFile = rootProject.file("../../adapters/android/consumer-rules.pro")
@@ -33,13 +61,13 @@ val pythonExecutable = providers.gradleProperty("mgmem.python").orElse(
         val isWindows = System.getProperty("os.name", "").lowercase().contains("win")
         val candidates = if (isWindows) listOf("python", "python3") else listOf("python3", "python")
         val pathEntries = System.getenv("PATH").orEmpty()
-            .split(java.io.File.pathSeparatorChar)
+            .split(File.pathSeparatorChar)
             .filter { it.isNotEmpty() }
         val extensions = if (isWindows) listOf(".exe", ".cmd", ".bat", "") else listOf("")
         candidates.firstOrNull { name ->
             pathEntries.any { dir ->
                 extensions.any { ext ->
-                    val file = java.io.File(dir, name + ext)
+                    val file = File(dir, name + ext)
                     file.isFile && (isWindows || file.canExecute())
                 }
             }
@@ -47,8 +75,8 @@ val pythonExecutable = providers.gradleProperty("mgmem.python").orElse(
     }
 )
 
-fun sha256Hex(file: java.io.File): String {
-    val digest = java.security.MessageDigest.getInstance("SHA-256")
+fun sha256Hex(file: File): String {
+    val digest = MessageDigest.getInstance("SHA-256")
     file.inputStream().use { input ->
         val buffer = ByteArray(65536)
         while (true) {
@@ -58,6 +86,52 @@ fun sha256Hex(file: java.io.File): String {
         }
     }
     return digest.digest().joinToString("") { "%02x".format(it) }
+}
+
+abstract class ExtractJniTask @Inject constructor(
+    private val archiveOperations: ArchiveOperations,
+    private val fileSystemOperations: FileSystemOperations,
+) : DefaultTask() {
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val mergedAar: RegularFileProperty
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun extract() {
+        val aarFile = mergedAar.get().asFile
+        val destDir = outputDir.get().asFile
+        fileSystemOperations.sync {
+            into(destDir)
+            from(archiveOperations.zipTree(aarFile)) {
+                include("jni/**")
+                eachFile {
+                    path = relativePath.pathString.removePrefix("jni/")
+                }
+                includeEmptyDirs = false
+            }
+        }
+    }
+}
+
+val verifyProjectVersion = tasks.register("verifyProjectVersion") {
+    description = "Verify Gradle publication version matches CMakeLists.txt project VERSION."
+    val cmakeFile = cmakeListsFile
+    val versionInput = publicationVersion
+    inputs.file(cmakeFile)
+    inputs.property("version", versionInput)
+    doLast {
+        val match = Regex("""project\s*\(\s*MeguvizMemory\s+VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)""")
+            .find(cmakeFile.readText(Charsets.UTF_8))
+            ?: error("Could not locate MeguvizMemory VERSION in ${cmakeFile.absolutePath}")
+        val cmakeVersion = match.groupValues[1]
+        val gradleVersion = versionInput.get()
+        check(cmakeVersion == gradleVersion) {
+            "Version mismatch: gradle=$gradleVersion, CMakeLists.txt=$cmakeVersion"
+        }
+    }
 }
 
 val mergeUniversalAar = tasks.register<Exec>("mergeUniversalAar") {
@@ -93,19 +167,24 @@ val mergeUniversalAar = tasks.register<Exec>("mergeUniversalAar") {
         }
         // Lightweight SOURCE.json parity check against current checkout files
         // packaged by Gradle (Java sources, public headers, consumer rules, licenses).
-        java.util.zip.ZipFile(zipFile).use { archive ->
+        ZipFile(zipFile).use { archive ->
             val sourceEntry = archive.getEntry("SOURCE.json")
                 ?: error("Candidate ZIP missing SOURCE.json")
             val sourceText = archive.getInputStream(sourceEntry).readBytes().toString(Charsets.UTF_8)
-            val recordPattern = Regex(
-                """"([^"]+)"\s*:\s*\{\s*"bytes"\s*:\s*(\d+)\s*,\s*"sha256"\s*:\s*"([0-9a-f]{64})"\s*\}"""
-            )
+            val parsed = JsonSlurper().parseText(sourceText) as? Map<*, *>
+                ?: error("Candidate SOURCE.json is not a JSON object")
+            val filesNode = parsed["local_source_records"] as? Map<*, *>
+                ?: error("Candidate SOURCE.json missing local_source_records object")
             val records = linkedMapOf<String, Pair<Long, String>>()
-            for (match in recordPattern.findAll(sourceText)) {
-                records[match.groupValues[1]] = match.groupValues[2].toLong() to match.groupValues[3]
+            for ((k, v) in filesNode) {
+                val rel = k as? String ?: continue
+                val meta = v as? Map<*, *> ?: continue
+                val bytes = (meta["bytes"] as? Number)?.toLong() ?: continue
+                val hash = meta["sha256"] as? String ?: continue
+                records[rel] = bytes to hash
             }
             require(records.isNotEmpty()) { "Candidate SOURCE.json contains no source records" }
-            val checkoutFiles = mutableListOf<java.io.File>()
+            val checkoutFiles = mutableListOf<File>()
             checkedJavaDir.walkTopDown().filter { it.isFile && it.extension == "java" }.forEach { checkoutFiles.add(it) }
             checkedIncludeDir.walkTopDown().filter { it.isFile }.forEach { checkoutFiles.add(it) }
             checkoutFiles.add(checkedRulesFile)
@@ -121,7 +200,8 @@ val mergeUniversalAar = tasks.register<Exec>("mergeUniversalAar") {
                 }
             }
         }
-        // Delete stale universal AAR only after preflight identity and source checks succeed.
+        outputAar.parentFile.mkdirs()
+        // Delete stale universal AAR under build/ only after preflight checks succeed.
         outputAar.delete()
         commandLine(
             pythonInput.get(),
@@ -136,17 +216,11 @@ val mergeUniversalAar = tasks.register<Exec>("mergeUniversalAar") {
     }
 }
 
-val extractJni = tasks.register<Sync>("extractJni") {
+val extractJni = tasks.register<ExtractJniTask>("extractJni") {
     description = "Extract jni/<abi>/*.so from the merged AAR for packaging."
     dependsOn(mergeUniversalAar)
-    into(jniDir)
-    from(zipTree(mergedAarFile)) {
-        include("jni/**")
-        eachFile {
-            path = relativePath.pathString.removePrefix("jni/")
-        }
-        includeEmptyDirs = false
-    }
+    mergedAar.set(mergedAarFile)
+    outputDir.set(jniDir)
 }
 
 val extractAarMetaInf = tasks.register<Sync>("extractAarMetaInf") {
@@ -182,13 +256,6 @@ val extractAarMetaInf = tasks.register<Sync>("extractAarMetaInf") {
 }
 
 android {
-    sourceSets {
-        getByName("main") {
-            java.srcDirs("../../../adapters/android/java")
-            @Suppress("DEPRECATION")
-            jniLibs.srcDirs(jniDir)
-        }
-    }
     namespace = "io.github.jichuo1.meguviz.memory.android"
     compileSdk {
         version = release(37) {
@@ -200,6 +267,9 @@ android {
     defaultConfig {
         minSdk = 27
         consumerProguardFiles(consumerRulesFile)
+        aarMetadata {
+            minCompileSdk = 27
+        }
     }
     packaging {
         jniLibs {
@@ -222,13 +292,14 @@ android {
     }
 }
 
-tasks.withType<Javadoc>().configureEach {
-    isFailOnError = true
-    options.encoding = "UTF-8"
-    (options as StandardJavadocDocletOptions).addStringOption("Xdoclint:none", "-quiet")
+androidComponents {
+    onVariants { variant ->
+        variant.sources.java?.addStaticSourceDirectory("../../../adapters/android/java")
+        variant.sources.jniLibs?.addGeneratedSourceDirectory(extractJni, ExtractJniTask::outputDir)
+    }
 }
 
-tasks.named("preBuild") { dependsOn(extractJni, extractAarMetaInf) }
+tasks.named("preBuild") { dependsOn(verifyProjectVersion, extractAarMetaInf) }
 
 // Hand-authored Prefab package (schema 1) over the same candidate bytes,
 // so CMake consumers can find_package(mgmem-android) and link
@@ -238,7 +309,7 @@ val generatePrefabTree = tasks.register("generatePrefabTree") {
     description = "Generate the prefab/ tree merged into the AAR."
     dependsOn(extractJni)
     val headerInputDir = includeDir
-    val jniInputDir = jniDir
+    val jniInputDir = extractJni.flatMap { it.outputDir }
     val prefabOutputDir = prefabDir
     val versionInput = publicationVersion
     inputs.dir(jniInputDir)
@@ -254,7 +325,7 @@ val generatePrefabTree = tasks.register("generatePrefabTree") {
         // dependencies field is mandatory even when empty.
         prefabRoot.resolve("prefab.json").writeText(
             "{\"name\":\"mgmem-android\",\"schema_version\":1,\"dependencies\":[]," +
-                "\"version\":\"${versionInput.get()}\"}\n")
+                "\"version\":${JsonOutput.toJson(versionInput.get())}}\n")
         val modules = linkedMapOf(
             "mgmem" to ("libmgmem.so" to ""),
             "mgmem_pressure_jni" to ("libmgmem_pressure_jni.so" to ":mgmem"),
@@ -284,13 +355,28 @@ val generatePrefabTree = tasks.register("generatePrefabTree") {
     }
 }
 
+tasks.withType<AbstractArchiveTask>().configureEach {
+    isPreserveFileTimestamps = false
+    isReproducibleFileOrder = true
+}
+
 // AGP registers the AAR bundling task lazily (its name varies by AGP
 // version), so hook every Zip task whose name looks like the AAR bundle.
-tasks.withType<org.gradle.api.tasks.bundling.Zip>().configureEach {
+tasks.withType<Zip>().configureEach {
     if (name.contains("bundle", ignoreCase = true) && name.contains("aar", ignoreCase = true)) {
         dependsOn(generatePrefabTree, extractAarMetaInf)
         from(prefabDir)
         from(aarMetaInfDir)
+    }
+}
+
+// Inject repository LICENSE, LICENSE-APACHENC, and NOTICE into AGP 9.4.1
+// sourceReleaseJar and javaDocReleaseJar (no c++_static in these JARs).
+tasks.withType<Jar>().configureEach {
+    if (name == "sourceReleaseJar" || name == "javaDocReleaseJar") {
+        into("META-INF") {
+            from(licenseFile, licenseApacheNcFile, noticeFile)
+        }
     }
 }
 
@@ -319,12 +405,24 @@ publishing {
                 name = "MeguvizMemory Android"
                 description = "Explicit CPU memory domains, bounded Arena and ownership/borrow leases with Android JNI adapters."
                 url = "https://github.com/Meguvizarchic/MeguvizMemory"
-                licenses { license { name = "AGPL-3.0 + NO CLAUDE Strict License (AGPLNC-3.0-Strict)"; url = "https://github.com/Meguvizarchic/MeguvizMemory/blob/main/LICENSE"; distribution = "repo" }; license { name = "Apache 2.0-NC License"; url = "https://github.com/Meguvizarchic/MeguvizMemory/blob/main/LICENSE-APACHENC"; distribution = "repo" } }
+                licenses {
+                    license {
+                        name = "AGPL-3.0 + NO CLAUDE Strict License (AGPLNC-3.0-Strict)"
+                        url = "https://github.com/Meguvizarchic/MeguvizMemory/blob/main/LICENSE"
+                        distribution = "repo"
+                    }
+                    license {
+                        name = "Apache 2.0-NC License"
+                        url = "https://github.com/Meguvizarchic/MeguvizMemory/blob/main/LICENSE-APACHENC"
+                        distribution = "repo"
+                    }
+                }
                 developers { developer { id = "jichuo1"; name = "jichuo1"; url = "https://github.com/jichuo1" } }
                 scm {
                     url = "https://github.com/Meguvizarchic/MeguvizMemory"
                     connection = "scm:git:https://github.com/Meguvizarchic/MeguvizMemory.git"
                     developerConnection = "scm:git:ssh://git@github.com/Meguvizarchic/MeguvizMemory.git"
+                    tag = "v${publicationVersion.get()}"
                 }
             }
         }
@@ -340,9 +438,84 @@ publishing {
 tasks.matching { it.name == "publishCentralPublicationToCentralStagingRepository" }.configureEach {
     dependsOn("mergeUniversalAar")
 }
+
+val centralBundleDir = layout.buildDirectory.dir("central-bundle")
+tasks.register<Zip>("bundleCentralPublication") {
+    description = "Package staged Maven Central artifacts without maven-metadata.* for Central Portal upload."
+    dependsOn("publishCentralPublicationToCentralStagingRepository")
+    val ver = publicationVersion
+    val stagingRoot = centralStagingDir.map { rootProject.file(it) }
+    val requireSig = signCentral
+    from(stagingRoot) {
+        include("io/github/jichuo1/meguviz/mgmem-android/${ver.get()}/**")
+        exclude("**/maven-metadata.xml", "**/maven-metadata.xml.*")
+        if (!requireSig.get()) {
+            exclude("**/*.asc")
+        }
+    }
+    destinationDirectory.set(centralBundleDir)
+    archiveFileName.set(ver.map { "mgmem-android-$it-central-bundle.zip" })
+    isPreserveFileTimestamps = false
+    isReproducibleFileOrder = true
+    doLast {
+        val bundle = archiveFile.get().asFile
+        val prefix = "io/github/jichuo1/meguviz/mgmem-android/${ver.get()}/"
+        val names = mutableSetOf<String>()
+        ZipFile(bundle).use { zip ->
+            val entries = zip.entries()
+            while (entries.hasMoreElements()) {
+                val entry = entries.nextElement()
+                if (!entry.isDirectory) names.add(entry.name)
+            }
+        }
+        check(names.none { it.contains("maven-metadata") }) {
+            "Central Portal bundle must not contain maven-metadata.* files"
+        }
+        val base = "${prefix}mgmem-android-${ver.get()}"
+        val artifacts = listOf(
+            "$base.aar",
+            "$base.pom",
+            "$base.module",
+            "$base-sources.jar",
+            "$base-javadoc.jar",
+        )
+        val expected = linkedSetOf<String>()
+        for (artifact in artifacts) {
+            expected.add(artifact)
+            for (ext in listOf(".md5", ".sha1", ".sha256", ".sha512")) {
+                expected.add("$artifact$ext")
+            }
+            if (requireSig.get()) {
+                expected.add("$artifact.asc")
+            }
+        }
+        for (item in expected) {
+            check(item in names) { "Central bundle missing $item" }
+        }
+        val unexpected = names - expected
+        check(unexpected.isEmpty()) { "Central bundle contains unexpected entries: $unexpected" }
+    }
+}
+
 if (signCentral.get()) {
     signing {
-        useGpgCmd()
+        val rawKey = signingKey.orNull
+        if (!rawKey.isNullOrBlank()) {
+            val key = if (!rawKey.contains('\n') && rawKey.contains("\\n")) {
+                rawKey.replace("\\n", "\n")
+            } else {
+                rawKey
+            }
+            val keyId = signingKeyId.orNull?.takeIf { it.isNotBlank() }
+            val password = signingPassword.orNull.orEmpty()
+            if (keyId != null) {
+                useInMemoryPgpKeys(keyId, key, password)
+            } else {
+                useInMemoryPgpKeys(key, password)
+            }
+        } else {
+            useGpgCmd()
+        }
         sign(publishing.publications["central"])
     }
 }

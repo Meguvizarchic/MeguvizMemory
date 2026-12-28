@@ -1,4 +1,9 @@
 @PACKAGE_INIT@
+if(NOT CMAKE_CXX_COMPILER_LOADED)
+  set(MeguvizMemoryMediaReadBridge_FOUND FALSE)
+  set(MeguvizMemoryMediaReadBridge_NOT_FOUND_MESSAGE "MeguvizMemoryMediaReadBridge requires a C++ compiler (enable CXX language)")
+  return()
+endif()
 include(CMakeFindDependencyMacro)
 if(MeguvizMemoryMediaReadBridge_FIND_REQUIRED_arena_read_bridge)
   find_dependency(MeguvizMemoryComputeReadBridge CONFIG COMPONENTS arena_read_bridge)

@@ -100,7 +100,76 @@ public final class ManagedMemoryDomainJvmTest {
         lease.close(); finish(d);
         long[] after = counts();
         check(after[0] == before[0] && after[1] == before[1] && after[2] == before[2], "normal registry leak");
-        if (!arena) checkBoundsAndDirectBufferError();
+        if (!arena) {
+            checkBoundsAndDirectBufferError();
+            concurrentShardedDomains();
+        }
+    }
+    private static void concurrentShardedDomains() throws Exception {
+        long[] before = counts();
+        final int threadCount = 8;
+        final int iterations = 128;
+        final AtomicReference<Throwable> failure = new AtomicReference<>();
+        final java.util.concurrent.atomic.AtomicBoolean done = new java.util.concurrent.atomic.AtomicBoolean(false);
+        Thread sampler = new Thread(() -> {
+            try {
+                while (!done.get()) {
+                    long[] c = counts();
+                    check(c[4] >= 0 && c[5] == 0, "unexpected unclaimed/quarantined counts during concurrency");
+                    Thread.yield();
+                }
+            } catch (Throwable error) {
+                failure.compareAndSet(null, error);
+            }
+        });
+        sampler.start();
+        Thread[] workers = new Thread[threadCount];
+        for (int t = 0; t < threadCount; ++t) {
+            final int id = t;
+            workers[t] = new Thread(() -> {
+                ManagedMemoryDomain domain = null;
+                try {
+                    domain = ManagedMemoryDomain.system(65536);
+                    byte[] src = new byte[64];
+                    byte[] dst = new byte[64];
+                    for (int i = 0; i < iterations; ++i) {
+                        byte tag = (byte) ((id * 31 + i) & 0x7f);
+                        java.util.Arrays.fill(src, tag);
+                        try (ManagedMemoryDomain.Allocation a = domain.allocate(64, 8);
+                             ManagedMemoryDomain.Allocation b = domain.allocate(64, 8)) {
+                            try (ManagedMemoryDomain.Lease lw = a.borrowWrite(0, 64);
+                                 ManagedMemoryDomain.Lease dw = b.borrowWrite(0, 64)) {
+                                lw.write(0, src, 0, 64);
+                                lw.copyTo(dw, 0, 0, 64);
+                                dw.read(0, dst, 0, 64);
+                                check(dst[0] == tag && dst[63] == tag, "concurrent copyTo payload mismatch");
+                                dw.withDirectBuffer(0, 64, buf -> {
+                                    check(buf.capacity() == 64 && buf.get(0) == tag && buf.get(63) == tag,
+                                            "concurrent direct buffer mismatch");
+                                });
+                            }
+                        }
+                    }
+                    domain.beginClose();
+                    finish(domain);
+                    domain = null;
+                } catch (Throwable error) {
+                    failure.compareAndSet(null, error);
+                } finally {
+                    if (domain != null) {
+                        try { domain.beginClose(); } catch (Throwable ignored) {}
+                    }
+                }
+            });
+            workers[t].start();
+        }
+        for (Thread w : workers) join(w);
+        done.set(true);
+        join(sampler);
+        if (failure.get() != null) throw new AssertionError("concurrent sharded domains failed", failure.get());
+        long[] after = counts();
+        check(after[0] == before[0] && after[1] == before[1] && after[2] == before[2] && after[6] == before[6],
+                "concurrent sharded domains registry leak");
     }
     private static void rejectedArg(Runnable op, String msg) {
         try { op.run(); } catch (IllegalArgumentException | IndexOutOfBoundsException | NullPointerException expected) { return; }

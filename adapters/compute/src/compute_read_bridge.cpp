@@ -8,6 +8,7 @@
 
 #include <mgmem/compute_read_bridge.h>
 #include <meguviz/compute.h>
+#include "../../common/compute_status.hpp"
 
 #include <atomic>
 #include <cstddef>
@@ -62,18 +63,6 @@ mgmem_status release_callback(void *context) noexcept {
     release_reference(mapping);
     return MGMEM_OK;
 }
-
-mgmem_status translate(MgcStatus status) noexcept {
-    switch (status) {
-    case MGC_SUCCESS: return MGMEM_OK;
-    case MGC_INVALID_ARGUMENT: case MGC_INCOMPATIBLE_DOMAIN: return MGMEM_INVALID_ARGUMENT;
-    case MGC_BUSY: case MGC_BACKPRESSURE: return MGMEM_BUSY;
-    case MGC_OUT_OF_MEMORY: return MGMEM_OUT_OF_MEMORY;
-    case MGC_TIMEOUT: return MGMEM_TIMEOUT;
-    case MGC_UNSUPPORTED_ABI: case MGC_UNSUPPORTED_CAPABILITY: return MGMEM_UNSUPPORTED;
-    default: return MGMEM_PROVIDER_ERROR;
-    }
-}
 }
 
 using ImportChecked = mgmem_status (*)(mgmem_domain *, const mgmem_external_buffer_checked_v1 *, mgmem_handle_v1 *);
@@ -101,10 +90,9 @@ MGMEM_COMPUTE_BRIDGE_INTERNAL mgmem_status mgmem_compute_import_read_impl(
     MgcStatus status = mgc_lease_info(lease, &info);
     if (status != MGC_SUCCESS) {
         *out_compute_status = status;
-        return translate(status);
+        return mgmem_detail::translate_compute_status(status);
     }
-    if (info.header.struct_size < sizeof(MgcLeaseInfo) ||
-        info.header.abi_major != MGC_ABI_MAJOR ||
+    if (!mgmem_detail::valid_compute_header(info.header, sizeof(MgcLeaseInfo)) ||
         info.access != MGC_ACCESS_READ || info.dependency_kind != MGC_DEPENDENCY_READY ||
         info.byte_offset != 0 || !info.capacity_bytes || info.byte_length != info.capacity_bytes)
         return MGMEM_UNSUPPORTED;
@@ -121,7 +109,7 @@ MGMEM_COMPUTE_BRIDGE_INTERNAL mgmem_status mgmem_compute_import_read_impl(
         mgc_lease_release(lease);
         delete mapping;
         *out_compute_status = status;
-        return translate(status);
+        return mgmem_detail::translate_compute_status(status);
     }
     if (!data || bytes != info.capacity_bytes) {
         status = finish_mapping(mapping);

@@ -11,6 +11,8 @@ package io.github.jichuo1.meguviz.memory.android;
 import android.app.Instrumentation;
 import android.os.Bundle;
 import android.os.Looper;
+import java.nio.ByteBuffer;
+import java.nio.ReadOnlyBufferException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -91,7 +93,19 @@ public final class ManagedInstrumentation extends Instrumentation {
         byte[] actual = new byte[3]; lease.read(4, actual, 0, 3);
         check(actual[0] == 7 && actual[1] == 11 && actual[2] == 13);
         lease.write(4, new byte[]{19}, 0, 1); lease.read(4, actual, 0, 1); check(actual[0] == 19);
+        final ByteBuffer[] directView = new ByteBuffer[1];
+        lease.withDirectBuffer(4, 16, buf -> {
+            directView[0] = buf;
+            check(buf.isDirect() && !buf.isReadOnly() && buf.capacity() == 16 && buf.get(0) == 19 && buf.get(1) == 11);
+            try { lease.close(); throw new AssertionError(stage); }
+            catch (IllegalStateException expected) { check(true); }
+            buf.put(0, (byte) 23);
+        });
+        check(directView[0] != null && directView[0].limit() == 0);
+        lease.read(4, actual, 0, 1); check(actual[0] == 23);
         lease.close(); lease.close();
+        try { lease.withDirectBuffer(buf -> {}); throw new AssertionError(stage); }
+        catch (IllegalStateException expected) { check(true); }
         waitDomain(d);
         ds = d.snapshot();
         check(ds != null && ds[3] == 0 && ds[4] == 0 && ds[6] == 0 && ds[7] == 0 && ds[8] == 0 && ds[9] == 0);
@@ -141,6 +155,16 @@ public final class ManagedInstrumentation extends Instrumentation {
         stage = arena ? "arena_copy_arena" : "system_copy_arena";
         ManagedMemoryDomain d = arena ? ManagedMemoryDomain.arena(8192, 4096) : ManagedMemoryDomain.system(8192);
         ManagedMemoryDomain.Allocation source = d.allocate(128, 8), target = d.allocate(128, 8);
+        try (ManagedMemoryDomain.Lease ro = target.borrowRead(0, 16)) {
+            final ByteBuffer[] roView = new ByteBuffer[1];
+            ro.withDirectBuffer(0, 16, buf -> {
+                roView[0] = buf;
+                check(buf.isDirect() && buf.isReadOnly() && buf.capacity() == 16 && buf.get(0) == 0);
+                try { buf.put(0, (byte) 1); throw new AssertionError(stage); }
+                catch (ReadOnlyBufferException expectedRo) { check(true); }
+            });
+            check(roView[0] != null && roView[0].limit() == 0);
+        }
         ManagedMemoryDomain.Lease a = source.borrowWrite(0, 128), b = target.borrowWrite(0, 128);
         byte[] expected = new byte[128], actual = new byte[128];
         for (int i = 0; i < expected.length; ++i) expected[i] = (byte)(i * 31 + 7);

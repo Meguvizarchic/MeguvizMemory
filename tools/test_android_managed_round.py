@@ -409,7 +409,9 @@ def local_artifacts(work):
         args.output = legacy_plan
         assert plan['device_serial_sha256']==runner.sha(args.serial.encode()) and 'fake-device' not in args.output.read_text()
         runner.validate_plan(plan,args)
-        for name in ('build_android_candidate.py', 'package_feature_preview.py', 'source_lock.py', 'android_managed_round.py'):
+        assert runner.BASE.resolve().is_relative_to((runner.ROOT / 'build').resolve())
+        for name in ('build_android_candidate.py', 'package_feature_preview.py', 'source_lock.py',
+                     'android_managed_round.py', '_android_round_common.py', '_android_probe_common.py'):
             target = source_paths[name].resolve().relative_to(runner.ROOT).as_posix()
             assert target in {entry['path'] for entry in plan['files']}
             altered = dict(plan); altered['files'] = [entry for entry in plan['files'] if entry['path'] != target]
@@ -421,6 +423,12 @@ def local_artifacts(work):
             try: runner.verify_build_sources(bad_receipt)
             except runner.Blocked as error: assert str(error) == 'build_source_drift'
             else: raise AssertionError('source identity drift accepted')
+        # Verify armeabi-v7a ELF32 is also accepted and mismatched ELF class is rejected.
+        elf32 = bytearray(24); elf32[:6] = b'\x7fELF\x01\x01'; elf32[18:20] = (40).to_bytes(2, 'little')
+        runner.common.verify_elf_header(bytes(elf32), 'armeabi-v7a')
+        try: runner.common.verify_elf_header(bytes(elf), 'armeabi-v7a')
+        except runner.Blocked as error: assert str(error) == 'native_architecture_mismatch'
+        else: raise AssertionError('ELF64 accepted as armeabi-v7a')
         sdk.write_bytes(core+b'tampered')
         try: runner.validate_plan(plan,args)
         except runner.Blocked: pass

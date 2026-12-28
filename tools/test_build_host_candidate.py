@@ -319,6 +319,10 @@ class HostCandidateContracts(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'invalid_source_path'):
                 subject.materialize({'../outside': b'x'}, {}, Path(tmp) / 'output')
 
+    def test_reused_common_helpers_preserve_exports(self):
+        self.assertIs(subject.required_core_exports, subject.common.required_core_exports)
+        self.assertEqual(subject.common.CORE_LICENSE_FILES, ('LICENSE', 'LICENSE-APACHENC', 'NOTICE'))
+
 
 if __name__ == '__main__':
     unittest.main()

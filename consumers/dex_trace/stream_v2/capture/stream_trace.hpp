@@ -28,6 +28,7 @@ std::string core_module_path_hex();
 class Recorder {
 public:
     explicit Recorder(std::ostream &output);
+    ~Recorder() noexcept;
     Recorder(const Recorder &) = delete;
     Recorder &operator=(const Recorder &) = delete;
     void enter(const void *base, uint64_t size);

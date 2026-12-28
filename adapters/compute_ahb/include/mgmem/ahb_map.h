@@ -27,7 +27,11 @@ typedef struct mgmem_ahb_result {
 static inline mgmem_ahb_result mgmem_ahb_map(
     mgmem_domain *domain, MgcLease *lease, uint64_t external_id,
     int32_t timeout_ms, mgmem_ahb_error_fn on_error, void *error_context) {
+#ifdef __cplusplus
+    mgmem_ahb_result result = {MGMEM_OK, {0, 0, 0}, {0, 0, 0, 0, 0}, nullptr, MGMEM_AHB_STAGE_NONE, 0};
+#else
     mgmem_ahb_result result = {MGMEM_OK, {0, 0, 0}, {0, 0, 0, 0, 0}, 0, MGMEM_AHB_STAGE_NONE, 0};
+#endif
     result.status = mgmem_ahb_read(domain, lease, external_id, timeout_ms, on_error, error_context,
         &result.owner, &result.layout, &result.recovery, &result.error_stage, &result.error_status);
     return result;
@@ -36,7 +40,11 @@ static inline mgmem_ahb_result mgmem_ahb_map(
 static inline mgmem_ahb_result mgmem_ahb_map_write(
     mgmem_domain *domain, MgcLease *lease, uint64_t external_id,
     int32_t timeout_ms, mgmem_ahb_error_fn on_error, void *error_context) {
+#ifdef __cplusplus
+    mgmem_ahb_result result = {MGMEM_OK, {0, 0, 0}, {0, 0, 0, 0, 0}, nullptr, MGMEM_AHB_STAGE_NONE, 0};
+#else
     mgmem_ahb_result result = {MGMEM_OK, {0, 0, 0}, {0, 0, 0, 0, 0}, 0, MGMEM_AHB_STAGE_NONE, 0};
+#endif
     result.status = mgmem_ahb_write(domain, lease, external_id, timeout_ms, on_error, error_context,
         &result.owner, &result.layout, &result.recovery, &result.error_stage, &result.error_status);
     return result;

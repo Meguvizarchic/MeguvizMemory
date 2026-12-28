@@ -64,3 +64,11 @@ DEX 示例另需指定真实的 DexMeguviz 源码目录（`DEXMEGUVIZ_SOURCE_DIR
 当底层回收状态无法确认时，核心会隔离相关状态并保留账目，绝不重试可能已经释放过的地址。特别是最终 `destroy` 因 `provider->release` 异常返回 `MGMEM_PROVIDER_ERROR` 时，域对象本身已被消费，不可再次调用 `destroy`；因前置条件未满足返回 `MGMEM_BUSY` 时，域仍归调用方持有。[所有权与 ABI 约定](ADR-001-ownership-and-abi.md)
 
 Compute 资源的映射、GPU 完成信号和 Media 帧各自拥有独立的生命周期。跨库组合时请使用对应适配器；包含多个动态库的应用必须在所有域、任务与回调彻底结束后再考虑卸载动态库。需要回退到 System 或原有实现时，仅切换新任务的分配方式，让旧域沿着原有释放路径自然收尾。[跨库所有权](FAMILY_MEMORY_CONTRACTS.md) · [Compute 只读映射](../adapters/compute/README.md) · [Media 帧](../adapters/media/README.md)
+
+## 公开头文件与多适配器宿主验证
+
+在仓库根目录可直接运行以下只读隔离验证脚本（全部临时产物留在临时目录或 `build/`，不污染跟踪源码）：
+
+- **公开头文件全矩阵门禁**：`python3 tools/verify_public_headers.py`（覆盖 5 份公开头在 C99/C11/C17、C++17/20/23、`-fno-exceptions -fno-rtti`、可见性宏、Win32/glibc 毒宏污染、OOM 注入与零 `__cxa_*`/`_ZTI` 符号检查）。
+- **外部真实 SDK 前缀多桥接验证**：`python3 tools/verify_adapters.py --help`（指向已安装 `MeguvizMemory`、`MeguvizCompute`、`MeguvizMedia` 前缀一键构建并执行 6 套 C++ 适配器共 59 项 CTest；支持 `--only`、`--cmake-arg`、`--config`、`--jobs` 与原子 receipt；纯 Java `adapters/packed` 见 `tools/verify_packed_reader.py`）。
+- **零污染 CI Mock-SDK 合同验证**：`python3 tools/verify_adapters_mock_ci.py --help`（仅在临时目录生成最小 `MeguvizCompute`/`MeguvizMedia` 合同桩并驱动 `tools/verify_adapters.py --strict`、5 个附加子工程及 CMake Config 正负测；结果严格限定 `CI_MOCK_SDK_CONTRACT_ONLY`，不替代真实上游 SDK 联调或真机 GPU 资格）。

@@ -40,10 +40,11 @@ inline std::FILE *open_exclusive(const std::filesystem::path &path) noexcept {
 
 inline bool write_output_exclusive(const std::filesystem::path &path, const std::string &header,
                                    const void *data, size_t length) noexcept {
+    if (!data && length != 0) return false;
     std::FILE *output = open_exclusive(path);
     if (!output) return false;
-    bool success = std::fwrite(header.data(), 1, header.size(), output) == header.size() &&
-                   std::fwrite(data, 1, length, output) == length;
+    bool success = (header.empty() || std::fwrite(header.data(), 1, header.size(), output) == header.size()) &&
+                   (length == 0 || std::fwrite(data, 1, length, output) == length);
     if (std::fflush(output) != 0) success = false;
     if (std::fclose(output) != 0) success = false;
     return success;
@@ -109,7 +110,7 @@ public:
             return;
         }
 #endif
-        if (incomplete_ || written_ >= limit_) { incomplete_ = true; return; }
+        if (!output_ || !operation || incomplete_ || written_ >= limit_) { incomplete_ = true; return; }
         char line[160]{};
         const int length_written = std::snprintf(line, sizeof(line), "E %llu %c %s %u %llu %llu\n",
             static_cast<unsigned long long>(attempted_), actor, operation, allocation,

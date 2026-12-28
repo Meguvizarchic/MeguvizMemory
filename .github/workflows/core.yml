@@ -2,11 +2,14 @@ name: core-and-installed-image
 on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: true
 env:
   PYTHONUTF8: "1"
 jobs:
   verify:
-    timeout-minutes: 60
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -15,13 +18,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Configure
-        run: cmake -S . -B build/core -DCMAKE_BUILD_TYPE=Release -DMGMEM_BUILD_JNI_HOST_TESTS=ON -DMGMEM_BUILD_BENCHMARKS=ON -DCMAKE_INSTALL_PREFIX=${{ github.workspace }}/install/host
+        run: cmake -S . -B build/core -DCMAKE_BUILD_TYPE=Release -DCMAKE_COMPILE_WARNING_AS_ERROR=ON -DMGMEM_BUILD_JNI_HOST_TESTS=ON -DMGMEM_BUILD_BENCHMARKS=ON -DCMAKE_INSTALL_PREFIX="${{ github.workspace }}/install/host"
       - name: Build
         run: cmake --build build/core --config Release --parallel 2
       - name: Core safety verification
         run: ctest --test-dir build/core -C Release --output-on-failure
       - name: Configure pressure attachment race regression
-        run: cmake -S tests/pressure_attach_race -B build/pressure-attach-race-ci -DCMAKE_BUILD_TYPE=Release
+        run: cmake -S tests/pressure_attach_race -B build/pressure-attach-race-ci -DCMAKE_BUILD_TYPE=Release -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
       - name: Build pressure attachment race regression
         run: cmake --build build/pressure-attach-race-ci --config Release --parallel 2
       - name: Verify pressure attachment race regression
@@ -33,7 +36,7 @@ jobs:
         if: runner.os == 'Windows'
         run: python bench/test_tlb_multi_arena.py --exe build/core/Release/mgmem_tlb_multi_arena.exe --runtime-dir build/core/Release
       - name: Configure checked C++ adapter contracts
-        run: cmake -S tests/cpp_checked -B build/cpp-checked-ci -DCMAKE_BUILD_TYPE=Release
+        run: cmake -S tests/cpp_checked -B build/cpp-checked-ci -DCMAKE_BUILD_TYPE=Release -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
       - name: Build checked C++ adapter contracts
         run: cmake --build build/cpp-checked-ci --config Release --parallel 2
       - name: Verify checked C++ adapter contracts
@@ -82,23 +85,29 @@ jobs:
       - name: Android pressure Java lifecycle contracts
         run: python tools/verify_android_pressure.py --out-dir build/pressure-java-ci --receipt artifacts/ci-pressure/receipt.json
       - name: Configure native pressure backend close regression
-        run: cmake -S tests/android_pressure_close -B build/pressure-backend-close-ci -DCMAKE_BUILD_TYPE=Release
+        run: cmake -S tests/android_pressure_close -B build/pressure-backend-close-ci -DCMAKE_BUILD_TYPE=Release -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
       - name: Build native pressure backend close regression
         run: cmake --build build/pressure-backend-close-ci --config Release --parallel 2
       - name: Verify native pressure backend close regression
         run: ctest --test-dir build/pressure-backend-close-ci -C Release --output-on-failure
       - name: Configure real JVM pressure close integration
-        run: cmake -S tests/pressure_real_jvm -B build/pressure-real-jvm-ci -DCMAKE_BUILD_TYPE=Release
+        run: cmake -S tests/pressure_real_jvm -B build/pressure-real-jvm-ci -DCMAKE_BUILD_TYPE=Release -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
       - name: Build real JVM pressure close integration
         run: cmake --build build/pressure-real-jvm-ci --config Release --parallel 2
       - name: Verify real JVM pressure close integration
         run: ctest --test-dir build/pressure-real-jvm-ci -C Release --output-on-failure
       - name: Configure native pressure diagnostic host stubs
-        run: cmake -S tests/android_native_pressure_device/host_stub -B build/native-pressure-device-ci -DCMAKE_BUILD_TYPE=Release
+        run: cmake -S tests/android_native_pressure_device/host_stub -B build/native-pressure-device-ci -DCMAKE_BUILD_TYPE=Release -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
       - name: Build native pressure diagnostic host stubs
         run: cmake --build build/native-pressure-device-ci --config Release --parallel 2
       - name: Verify native pressure diagnostic host stubs
         run: ctest --test-dir build/native-pressure-device-ci -C Release --output-on-failure
+      - name: Adapter host runner offline contracts
+        run: python tools/test_verify_adapters.py
+      - name: Android round shared helper offline contracts
+        run: python tools/test_android_round_common.py
+      - name: Android probe shared helper offline contracts
+        run: python tools/test_android_probe_common.py
       - name: Native pressure diagnostic builder contracts
         run: python tools/test_build_android_native_pressure_probe.py
       - name: Native pressure diagnostic runner contracts
@@ -140,7 +149,7 @@ jobs:
       - name: DEX paired reader replay worker contracts
         run: python consumers/dex_trace/test_paired_replay_worker.py
       - name: Configure DEX trace recorder contracts
-        run: cmake -S consumers/dex_trace/recorder_host -B build/dex-trace-recorder-ci -DCMAKE_BUILD_TYPE=Release
+        run: cmake -S consumers/dex_trace/recorder_host -B build/dex-trace-recorder-ci -DCMAKE_BUILD_TYPE=Release -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
       - name: Build DEX trace recorder contracts
         run: cmake --build build/dex-trace-recorder-ci --config Release --parallel 2
       - name: Verify DEX trace recorder contracts
@@ -148,7 +157,7 @@ jobs:
       - name: DEX count-only offline contracts
         run: python consumers/dex_trace/count_profile/test_count.py
       - name: Configure DEX count-only recorder
-        run: cmake -S consumers/dex_trace/count_profile/host_stub -B build/dex-count-recorder-ci -DCMAKE_BUILD_TYPE=Release
+        run: cmake -S consumers/dex_trace/count_profile/host_stub -B build/dex-count-recorder-ci -DCMAKE_BUILD_TYPE=Release -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
       - name: Build DEX count-only recorder
         run: cmake --build build/dex-count-recorder-ci --config Release --parallel 2
       - name: Verify DEX count-only recorder
@@ -162,7 +171,7 @@ jobs:
       - name: DEX stream v2 controller contracts
         run: python consumers/dex_trace/stream_v2/test_controller.py
       - name: Configure DEX stream v2 recorder
-        run: cmake -S consumers/dex_trace/stream_v2/capture/host_test -B build/dex-stream-v2-recorder-ci -DCMAKE_BUILD_TYPE=Release
+        run: cmake -S consumers/dex_trace/stream_v2/capture/host_test -B build/dex-stream-v2-recorder-ci -DCMAKE_BUILD_TYPE=Release -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
       - name: Build DEX stream v2 recorder
         run: cmake --build build/dex-stream-v2-recorder-ci --config Release --parallel 2
       - name: Verify DEX stream v2 recorder
@@ -170,25 +179,25 @@ jobs:
       - name: Managed Android sample AAR structure checks
         run: python consumers/android_managed/tests/test_verify_compile.py
       - name: Configure host JNI borrowing fixture
-        run: cmake -S tests/borrow_host -B build/borrow-jni-ci -DCMAKE_BUILD_TYPE=Release
+        run: cmake -S tests/borrow_host -B build/borrow-jni-ci -DCMAKE_BUILD_TYPE=Release -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
       - name: Build host JNI borrowing fixture
         run: cmake --build build/borrow-jni-ci --config Release --parallel 2
       - name: Verify host JNI borrowing fixture
         run: ctest --test-dir build/borrow-jni-ci -C Release --output-on-failure
       - name: Configure managed domain host contracts
-        run: cmake -S tests/managed_host -B build/managed-host-ci -DCMAKE_BUILD_TYPE=Release
+        run: cmake -S tests/managed_host -B build/managed-host-ci -DCMAKE_BUILD_TYPE=Release -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
       - name: Build managed domain host contracts
         run: cmake --build build/managed-host-ci --config Release --parallel 2
       - name: Verify managed domain host contracts
         run: ctest --test-dir build/managed-host-ci -C Release --output-on-failure
       - name: Configure managed diagnostic host stubs
-        run: cmake -S tests/android_managed/host_stub -B build/android-managed-probe-ci -DCMAKE_BUILD_TYPE=Release
+        run: cmake -S tests/android_managed/host_stub -B build/android-managed-probe-ci -DCMAKE_BUILD_TYPE=Release -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
       - name: Build managed diagnostic host stubs
         run: cmake --build build/android-managed-probe-ci --config Release --parallel 2
       - name: Verify managed diagnostic host stubs
         run: ctest --test-dir build/android-managed-probe-ci -C Release --output-on-failure
       - name: Configure managed stability host stubs
-        run: cmake -S tests/android_managed_stability/host_stub -B build/android-managed-stability-ci -DCMAKE_BUILD_TYPE=Release
+        run: cmake -S tests/android_managed_stability/host_stub -B build/android-managed-stability-ci -DCMAKE_BUILD_TYPE=Release -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
       - name: Build managed stability host stubs
         run: cmake --build build/android-managed-stability-ci --config Release --parallel 2
       - name: Verify managed stability host stubs
@@ -200,7 +209,7 @@ jobs:
         if: runner.os == 'Windows'
         run: python consumers/android_managed/verify_host.py --fixture-classes build/managed-host-ci/classes --fixture-jni build/managed-host-ci/plain/Release --out-dir build/android-managed-sample-ci
       - name: Configure Android borrow host-only diagnostic
-        run: cmake -S tests/android_borrow/host_stub -B build/android-borrow-stub-ci -DCMAKE_BUILD_TYPE=Release
+        run: cmake -S tests/android_borrow/host_stub -B build/android-borrow-stub-ci -DCMAKE_BUILD_TYPE=Release -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
       - name: Build Android borrow host-only diagnostic
         run: cmake --build build/android-borrow-stub-ci --config Release --parallel 2
       - name: Verify Android borrow host-only diagnostic
@@ -217,7 +226,7 @@ jobs:
       - name: Install
         run: cmake --install build/core --config Release
       - name: Configure Arena lookup benchmark
-        run: cmake -S bench/arena_lookup -B build/arena-lookup-ci -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=${{ github.workspace }}/install/host
+        run: cmake -S bench/arena_lookup -B build/arena-lookup-ci -DCMAKE_BUILD_TYPE=Release -DCMAKE_COMPILE_WARNING_AS_ERROR=ON -DCMAKE_PREFIX_PATH="${{ github.workspace }}/install/host"
       - name: Build Arena lookup benchmark
         run: cmake --build build/arena-lookup-ci --config Release --parallel 2
       - name: Arena phase functional pairs (Linux)
@@ -233,7 +242,7 @@ jobs:
         if: runner.os == 'Windows'
         run: python tools/run_arena_lookup_pairs.py --exe build/arena-lookup-ci/Release/mgmem_arena_lookup.exe --baseline-runtime-dir install/host/bin --candidate-runtime-dir install/host/bin --out-dir build/arena-single-smoke-ci --pairs 2 --threads 1 --shapes fixed mixed --profile prepared-single --allocations 32 --batch 32 --rounds 2 --warmup 0
       - name: Configure small Arena cost diagnostic
-        run: cmake -S bench/arena_small_cost -B build/arena-small-cost-ci -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=${{ github.workspace }}/install/host
+        run: cmake -S bench/arena_small_cost -B build/arena-small-cost-ci -DCMAKE_BUILD_TYPE=Release -DCMAKE_COMPILE_WARNING_AS_ERROR=ON -DCMAKE_PREFIX_PATH="${{ github.workspace }}/install/host"
       - name: Build small Arena cost diagnostic
         run: cmake --build build/arena-small-cost-ci --config Release --parallel 2
       - name: Small Arena lifetime functional pairs (Linux)
@@ -243,7 +252,7 @@ jobs:
         if: runner.os == 'Windows'
         run: python tools/run_arena_small_cost_pairs.py --exe build/arena-small-cost-ci/Release/mgmem_arena_small_cost.exe --baseline-runtime-dir install/host/bin --candidate-runtime-dir install/host/bin --out-dir build/arena-small-cost-smoke-ci --pairs 2 --batches 1 32 --executors inline --cycles 2 --rounds 2 --warmup 0
       - name: Configure claim release benchmark
-        run: cmake -S bench/claim_release -B build/claim-release-ci -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=${{ github.workspace }}/install/host
+        run: cmake -S bench/claim_release -B build/claim-release-ci -DCMAKE_BUILD_TYPE=Release -DCMAKE_COMPILE_WARNING_AS_ERROR=ON -DCMAKE_PREFIX_PATH="${{ github.workspace }}/install/host"
       - name: Build claim release benchmark
         run: cmake --build build/claim-release-ci --config Release --parallel 2
       - name: Claim release functional pairs (Linux)
@@ -253,9 +262,9 @@ jobs:
         if: runner.os == 'Windows'
         run: python tools/run_claim_release_pairs.py --exe build/claim-release-ci/Release/mgmem_claim_release.exe --baseline-runtime-dir install/host/bin --candidate-runtime-dir install/host/bin --out-dir build/claim-release-smoke-ci --pairs 2 --domains 1 --orders forward reverse shuffled --threads 1 --rounds 2 --warmup 0
       - name: Verify installed Java image consumer
-        run: python consumers/java_image/run_host_ci.py --memory-sdk install/host --out-dir build/java-image-ci
+        run: python consumers/java_image/run_host_ci.py --memory-sdk install/host --out-dir build/java-image-ci --cmake-arg=-DCMAKE_COMPILE_WARNING_AS_ERROR=ON
       - name: Configure installed consumer
-        run: cmake -S consumers/image -B build/image -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=${{ github.workspace }}/install/host -DMGMEM_IMAGE_BUILD_TRACE=ON -DMGMEM_IMAGE_BUILD_TRACE_TESTS=ON
+        run: cmake -S consumers/image -B build/image -DCMAKE_BUILD_TYPE=Release -DCMAKE_COMPILE_WARNING_AS_ERROR=ON -DCMAKE_PREFIX_PATH="${{ github.workspace }}/install/host" -DMGMEM_IMAGE_BUILD_TRACE=ON -DMGMEM_IMAGE_BUILD_TRACE_TESTS=ON
       - name: Build installed consumer
         run: cmake --build build/image --config Release --parallel 2
       - name: Verify image trace SHA-256 vectors (Linux)
@@ -278,7 +287,7 @@ jobs:
         run: python consumers/image/test_trace_replay.py --trace-exe build/image/Release/mgmem_image_trace.exe --core install/host/bin/mgmem.dll --runtime-dir install/host/bin --out-dir build/image-trace-replay-ci
       - name: Verify image outputs (Linux)
         if: runner.os == 'Linux'
-        run: LD_LIBRARY_PATH=$PWD/install/host/lib python3 tools/verify_consumers.py --image-only --image-exe build/image/mgmem_image --out-dir artifacts/ci-image
+        run: LD_LIBRARY_PATH="$PWD/install/host/lib" python3 tools/verify_consumers.py --image-only --image-exe build/image/mgmem_image --out-dir artifacts/ci-image
       - name: Verify image outputs (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -287,21 +296,21 @@ jobs:
           python tools/verify_consumers.py --image-only --image-exe build/image/Release/mgmem_image.exe --out-dir artifacts/ci-image
       - name: Verify persistent image workspaces (Linux)
         if: runner.os == 'Linux'
-        run: LD_LIBRARY_PATH=$PWD/install/host/lib python3 tools/verify_image_workspace_v2.py --image-exe build/image/mgmem_image_paired --out-dir build/image-v2-fixtures --receipt artifacts/ci-image-v2/receipt.json
+        run: LD_LIBRARY_PATH="$PWD/install/host/lib" python3 tools/verify_image_workspace_v2.py --image-exe build/image/mgmem_image_paired --out-dir build/image-v2-fixtures --receipt artifacts/ci-image-v2/receipt.json
       - name: Verify persistent image workspaces (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: python tools/verify_image_workspace_v2.py --image-exe build/image/Release/mgmem_image_paired.exe --runtime-dir install/host/bin --out-dir build/image-v2-fixtures --receipt artifacts/ci-image-v2/receipt.json
       - name: Verify image timing harness (Linux)
         if: runner.os == 'Linux'
-        run: LD_LIBRARY_PATH=$PWD/install/host/lib python3 tools/verify_image_perf_v2.py --exe build/image/mgmem_image_perf --out-dir build/image-perf-v2-fixtures --receipt artifacts/ci-image-v2/perf-functional.json
+        run: LD_LIBRARY_PATH="$PWD/install/host/lib" python3 tools/verify_image_perf_v2.py --exe build/image/mgmem_image_perf --out-dir build/image-perf-v2-fixtures --receipt artifacts/ci-image-v2/perf-functional.json
       - name: Verify image timing harness (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: python tools/verify_image_perf_v2.py --exe build/image/Release/mgmem_image_perf.exe --runtime-dir install/host/bin --out-dir build/image-perf-v2-fixtures --receipt artifacts/ci-image-v2/perf-functional.json
       - name: Verify image pressure, budget and async close (Linux)
         if: runner.os == 'Linux'
-        run: LD_LIBRARY_PATH=$PWD/install/host/lib python3 tools/verify_image_pressure.py --image-exe build/image/mgmem_image_pressure_stability --out-dir build/image-pressure-fixtures --receipt artifacts/ci-image-pressure/receipt.json --cycles 4
+        run: LD_LIBRARY_PATH="$PWD/install/host/lib" python3 tools/verify_image_pressure.py --image-exe build/image/mgmem_image_pressure_stability --out-dir build/image-pressure-fixtures --receipt artifacts/ci-image-pressure/receipt.json --cycles 4
       - name: Verify image pressure, budget and async close (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -351,14 +360,48 @@ jobs:
             build/arena-small-cost-smoke-ci/receipt.json
             build/claim-release-smoke-ci/receipt.json
 
+  windows-static-and-bench:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build, verify, and install static core (BUILD_SHARED_LIBS=OFF, /WX)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          cmake -S . -B build/core-static -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DMGMEM_BUILD_JNI_HOST_TESTS=ON -DCMAKE_COMPILE_WARNING_AS_ERROR=ON -DCMAKE_INSTALL_PREFIX="${{ github.workspace }}/install/static"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build/core-static --config Release --parallel 2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir build/core-static -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --install build/core-static --config Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build zero-external-SDK standalone benchmarks (Windows /WX)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          foreach ($bench in @('cpp_borrow', 'arena_reset_slope', 'import_slope')) {
+            cmake -S "bench/$bench" -B "build/bench-$bench-ci" -DCMAKE_BUILD_TYPE=Release -DCMAKE_COMPILE_WARNING_AS_ERROR=ON -DCMAKE_PREFIX_PATH="${{ github.workspace }}/install/static"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            cmake --build "build/bench-$bench-ci" --config Release --parallel 2
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          cmake -S bench/jni_cost -B build/bench-jni-cost-ci -DCMAKE_BUILD_TYPE=Release -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build/bench-jni-cost-ci --config Release --parallel 2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
   linux-hardening:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build and verify gpu_ahb_gles host tests (Release)
         run: |
-          cmake -S adapters/gpu_ahb_gles -B build/gpu-ahb-gles-ci -DCMAKE_BUILD_TYPE=Release
+          cmake -S adapters/gpu_ahb_gles -B build/gpu-ahb-gles-ci -DCMAKE_BUILD_TYPE=Release -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
           cmake --build build/gpu-ahb-gles-ci --parallel 2
           ctest --test-dir build/gpu-ahb-gles-ci --output-on-failure
       - name: Build and verify gpu_ahb_gles host tests (ASan + UBSan + LSan)
@@ -366,28 +409,417 @@ jobs:
           ASAN_OPTIONS: "detect_leaks=1:halt_on_error=1"
           UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"
         run: |
-          cmake -S adapters/gpu_ahb_gles -B build/gpu-ahb-gles-asan -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+          cmake -S adapters/gpu_ahb_gles -B build/gpu-ahb-gles-asan -DCMAKE_BUILD_TYPE=Debug -DCMAKE_COMPILE_WARNING_AS_ERROR=ON -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
           cmake --build build/gpu-ahb-gles-asan --parallel 2
           ctest --test-dir build/gpu-ahb-gles-asan --output-on-failure
       - name: Build, verify, and install static core (BUILD_SHARED_LIBS=OFF)
         run: |
-          cmake -S . -B build/core-static -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DMGMEM_BUILD_JNI_HOST_TESTS=ON -DCMAKE_INSTALL_PREFIX=${{ github.workspace }}/install/static
+          cmake -S . -B build/core-static -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DMGMEM_BUILD_JNI_HOST_TESTS=ON -DCMAKE_COMPILE_WARNING_AS_ERROR=ON -DCMAKE_INSTALL_PREFIX="${{ github.workspace }}/install/static"
           cmake --build build/core-static --parallel 2
           ctest --test-dir build/core-static --output-on-failure
           cmake --install build/core-static
       - name: Build zero-external-SDK standalone benchmarks
         run: |
           for bench_dir in cpp_borrow arena_reset_slope import_slope; do
-            cmake -S "bench/${bench_dir}" -B "build/bench-${bench_dir}-ci" -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=${{ github.workspace }}/install/static
+            cmake -S "bench/${bench_dir}" -B "build/bench-${bench_dir}-ci" -DCMAKE_BUILD_TYPE=Release -DCMAKE_COMPILE_WARNING_AS_ERROR=ON -DCMAKE_PREFIX_PATH="${{ github.workspace }}/install/static"
             cmake --build "build/bench-${bench_dir}-ci" --parallel 2
           done
-          cmake -S bench/jni_cost -B build/bench-jni-cost-ci -DCMAKE_BUILD_TYPE=Release
+          cmake -S bench/jni_cost -B build/bench-jni-cost-ci -DCMAKE_BUILD_TYPE=Release -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
           cmake --build build/bench-jni-cost-ci --parallel 2
       - name: Build and verify core under ASan + UBSan + LSan
         env:
           ASAN_OPTIONS: "detect_leaks=1:halt_on_error=1"
           UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"
         run: |
-          cmake -S . -B build/core-asan -DCMAKE_BUILD_TYPE=Debug -DMGMEM_SANITIZE=ON -DMGMEM_BUILD_JNI_HOST_TESTS=ON
+          cmake -S . -B build/core-asan -DCMAKE_BUILD_TYPE=Debug -DMGMEM_SANITIZE=ON -DMGMEM_BUILD_JNI_HOST_TESTS=ON -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
           cmake --build build/core-asan --parallel 2
           ctest --test-dir build/core-asan --output-on-failure
+      - name: Build and run independent fuzz smoke suite (libFuzzer auto-probe or ASan+UBSan+LSan standalone)
+        env:
+          ASAN_OPTIONS: "detect_leaks=1:halt_on_error=1"
+          UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"
+        run: |
+          set -euo pipefail
+          FUZZ_TMP="$(mktemp -d "${RUNNER_TEMP:-/tmp}/mgmem-fuzz-ci.XXXXXX")"
+          trap 'rm -rf "${FUZZ_TMP}"' EXIT
+          cat > "${FUZZ_TMP}/probe.cpp" <<'EOF'
+          #include <cstddef>
+          #include <cstdint>
+          extern "C" int LLVMFuzzerTestOneInput(const uint8_t *, size_t) { return 0; }
+          EOF
+          if command -v clang++ >/dev/null 2>&1 && clang++ -fsanitize=fuzzer,address,undefined "${FUZZ_TMP}/probe.cpp" -o "${FUZZ_TMP}/probe" >/dev/null 2>&1; then
+            echo "Fuzz engine: Clang libFuzzer + ASan + UBSan + LSan"
+            cmake -S tests/fuzz -B build/fuzz-ci -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CXX_COMPILER=clang++ -DMGMEM_FUZZ_ENGINE=LIBFUZZER -DMGMEM_FUZZ_SANITIZE=ON -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
+            cmake --build build/fuzz-ci --parallel 2
+            for target in fuzz_core_lifecycle fuzz_pressure_v2 fuzz_gpu_ahb_gles_state; do
+              mkdir -p "${FUZZ_TMP}/corpus-${target}"
+              "build/fuzz-ci/${target}" -max_total_time=15 -rss_limit_mb=1024 "-artifact_prefix=${FUZZ_TMP}/${target}-" "${FUZZ_TMP}/corpus-${target}"
+            done
+          else
+            echo "Fuzz engine: Standalone deterministic/PRNG driver + GCC ASan + UBSan + LSan"
+            cmake -S tests/fuzz -B build/fuzz-ci -DCMAKE_BUILD_TYPE=RelWithDebInfo -DMGMEM_FUZZ_ENGINE=STANDALONE -DMGMEM_FUZZ_SANITIZE=ON -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
+            cmake --build build/fuzz-ci --parallel 2
+            ctest --test-dir build/fuzz-ci --output-on-failure
+          fi
+          test -z "$(git status --porcelain tests/fuzz)"
+
+  linux-tsan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      TSAN_OPTIONS: "halt_on_error=1:second_deadlock_stack=1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build and verify core under TSan (51 tests, fake-VM JNI only)
+        run: |
+          cmake -S . -B build/core-tsan -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_C_FLAGS="-fsanitize=thread -fno-omit-frame-pointer" \
+            -DCMAKE_CXX_FLAGS="-fsanitize=thread -fno-omit-frame-pointer" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread" \
+            -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=thread" \
+            -DCMAKE_COMPILE_WARNING_AS_ERROR=ON \
+            -DMGMEM_BUILD_JNI_HOST_TESTS=ON
+          cmake --build build/core-tsan --parallel 2
+          ctest --test-dir build/core-tsan --output-on-failure
+      - name: Build and verify cpp_checked under TSan (15 tests)
+        run: |
+          cmake -S tests/cpp_checked -B build/cpp-checked-tsan -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_CXX_FLAGS="-fsanitize=thread -fno-omit-frame-pointer" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread" \
+            -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
+          cmake --build build/cpp-checked-tsan --parallel 2
+          ctest --test-dir build/cpp-checked-tsan --output-on-failure
+      - name: Build and verify pressure_attach_race under TSan (1 test)
+        run: |
+          cmake -S tests/pressure_attach_race -B build/pressure-attach-race-tsan -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_CXX_FLAGS="-fsanitize=thread -fno-omit-frame-pointer" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread" \
+            -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
+          cmake --build build/pressure-attach-race-tsan --parallel 2
+          ctest --test-dir build/pressure-attach-race-tsan --output-on-failure
+      - name: Build and verify gpu_ahb_gles under TSan (25 tests)
+        run: |
+          cmake -S adapters/gpu_ahb_gles -B build/gpu-ahb-gles-tsan -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_CXX_FLAGS="-fsanitize=thread -fno-omit-frame-pointer" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread" \
+            -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
+          cmake --build build/gpu-ahb-gles-tsan --parallel 2
+          ctest --test-dir build/gpu-ahb-gles-tsan --output-on-failure
+      - name: Build and verify borrow_jni_host under TSan (native only, no JVM)
+        run: |
+          cmake -S tests/borrow_host -B build/borrow-jni-tsan -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_CXX_FLAGS="-fsanitize=thread -fno-omit-frame-pointer" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread" \
+            -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
+          cmake --build build/borrow-jni-tsan --target mgmem_borrow_jni_host_tests --parallel 2
+          ctest --test-dir build/borrow-jni-tsan -R '^borrow_jni_host$' --output-on-failure
+
+  linux-clang-headers-matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Verify public headers across GCC and Clang C99-C17 / C++17-C++23 / -fno-exceptions / OOM / macro matrices
+        run: python3 tools/verify_public_headers.py --require-all-compilers
+      - name: Build and verify Core (51) and gpu_ahb_gles (25) with Clang C++20 and C++23
+        run: |
+          set -euo pipefail
+          for std in 20 23; do
+            cmake -S . -B "build/core-clang-cxx${std}" -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+              -DCMAKE_CXX_STANDARD="${std}" -DCMAKE_CXX_STANDARD_REQUIRED=ON \
+              -DCMAKE_COMPILE_WARNING_AS_ERROR=ON -DMGMEM_BUILD_JNI_HOST_TESTS=ON
+            cmake --build "build/core-clang-cxx${std}" --parallel 2
+            ctest --test-dir "build/core-clang-cxx${std}" --output-on-failure
+            cmake -S adapters/gpu_ahb_gles -B "build/gpu-ahb-gles-clang-cxx${std}" -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+              -DCMAKE_CXX_STANDARD="${std}" -DCMAKE_CXX_STANDARD_REQUIRED=ON \
+              -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
+            cmake --build "build/gpu-ahb-gles-clang-cxx${std}" --parallel 2
+            ctest --test-dir "build/gpu-ahb-gles-clang-cxx${std}" --output-on-failure
+          done
+      - name: Verify zero mgmem_* symbol leak when linking static archives into hidden downstream shared library
+        run: |
+          set -euo pipefail
+          cmake -S . -B build/core-static-clang -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_CXX_STANDARD=20 -DCMAKE_CXX_STANDARD_REQUIRED=ON \
+            -DCMAKE_COMPILE_WARNING_AS_ERROR=ON -DMGMEM_BUILD_TESTS=OFF \
+            -DCMAKE_INSTALL_PREFIX="${{ github.workspace }}/install/static-clang"
+          cmake --build build/core-static-clang --parallel 2
+          cmake --install build/core-static-clang
+          cat > build/core-static-clang/hidden_consumer.cpp <<'EOF'
+          #include <mgmem/mgmem.h>
+          #include <mgmem/pressure.h>
+          extern "C" __attribute__((visibility("default"))) int consumer_entry(void) {
+            mgmem_domain_options_v1 d{};
+            d.struct_size = sizeof(d);
+            d.abi_major = MGMEM_ABI_MAJOR;
+            d.abi_minor = MGMEM_ABI_MINOR;
+            d.mode = MGMEM_SYSTEM;
+            mgmem_domain *dom = nullptr;
+            mgmem_status st = mgmem_domain_create_v1(&d, &dom);
+            if (st != MGMEM_OK) return static_cast<int>(st);
+            mgmem_pressure_snapshot_v1 ps{};
+            (void)mgmem_pressure_snapshot_v1_get(nullptr, &ps, static_cast<uint32_t>(sizeof(ps)));
+            mgmem_domain_begin_close_v1(dom);
+            mgmem_domain_destroy_v1(dom);
+            return 0;
+          }
+          EOF
+          clang++ -std=c++20 -shared -fPIC -fvisibility=hidden -fvisibility-inlines-hidden -DMGMEM_STATIC \
+            -I"${{ github.workspace }}/install/static-clang/include" \
+            build/core-static-clang/hidden_consumer.cpp \
+            "${{ github.workspace }}/install/static-clang/lib/libmgmem_pressure.a" \
+            "${{ github.workspace }}/install/static-clang/lib/libmgmem.a" \
+            -lpthread -o build/core-static-clang/libhidden_consumer.so
+          nm -D --defined-only build/core-static-clang/libhidden_consumer.so
+          LEAKS="$(nm -D --defined-only build/core-static-clang/libhidden_consumer.so | awk '$3 ~ /^mgmem_/' || true)"
+          if [ -n "${LEAKS}" ]; then
+            echo "Unexpected mgmem_* dynamic symbol leaks:" >&2
+            echo "${LEAKS}" >&2
+            exit 1
+          fi
+          nm -D --defined-only build/core-static-clang/libhidden_consumer.so | awk '$3 == "consumer_entry"' | grep -q consumer_entry
+
+  linux-adapters-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Locate preinstalled Android NDK 30.0.16248370 (install only if absent)
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          NDK_DIR="${SDK_ROOT}/ndk/30.0.16248370"
+          if [ ! -d "${NDK_DIR}" ]; then
+            SDKMANAGER="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+            yes | "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" --licenses >/dev/null || true
+            "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" "ndk;30.0.16248370"
+          fi
+          test -d "${NDK_DIR}"
+          echo "MGMEM_ANDROID_NDK=${NDK_DIR}" >> "$GITHUB_ENV"
+      - name: Verify all external-SDK adapter contracts via zero-pollution CI Mock-SDK
+        run: |
+          python3 tools/verify_adapters_mock_ci.py \
+            --sanitize both \
+            --android-ndk "${MGMEM_ANDROID_NDK}" \
+            --werror \
+            --jobs 2 \
+            --receipt build/adapters-mock-ci/receipt.json
+      - name: Verify Mock-SDK receipt scope and cleanliness
+        run: |
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          data = json.loads(Path("build/adapters-mock-ci/receipt.json").read_text(encoding="utf-8"))
+          if data.get("state") != "PASS":
+              raise SystemExit(f"Unexpected state: {data.get('state')}")
+          if data.get("scope") != "CI_MOCK_SDK_CONTRACT_ONLY":
+              raise SystemExit(f"Unexpected scope: {data.get('scope')}")
+          if data.get("real_external_sdk_qualified") is not False:
+              raise SystemExit("real_external_sdk_qualified must be False")
+          if data.get("host_ctests") != 69:
+              raise SystemExit(f"Unexpected host_ctests: {data.get('host_ctests')}")
+          if data.get("repo_pollution_clean") is not True:
+              raise SystemExit("repo_pollution_clean must be True")
+          print("Verified CI Mock-SDK adapter contract receipt (69 host CTests + ASan/TSan + NDK 2 ABI)")
+          PY
+
+  android-ndk-and-aar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Pin JDK 17 and verify preinstalled Android SDK 37.2 / Build-Tools 37.0.0 / NDK 30.0.16248370
+        run: |
+          set -euo pipefail
+          if [ -z "${JAVA_HOME_17_X64:-}" ] || [ ! -d "${JAVA_HOME_17_X64}" ]; then
+            echo "JAVA_HOME_17_X64 is required for MeguvizMemory Android Gradle builds" >&2
+            exit 1
+          fi
+          echo "JAVA_HOME=${JAVA_HOME_17_X64}" >> "$GITHUB_ENV"
+          echo "${JAVA_HOME_17_X64}/bin" >> "$GITHUB_PATH"
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          NDK_DIR="${SDK_ROOT}/ndk/30.0.16248370"
+          PLATFORM_JAR="${SDK_ROOT}/platforms/android-37.2/android.jar"
+          BUILD_TOOLS_DIR="${SDK_ROOT}/build-tools/37.0.0"
+          MISSING=()
+          [ -d "${NDK_DIR}" ] || MISSING+=("ndk;30.0.16248370")
+          [ -f "${PLATFORM_JAR}" ] || MISSING+=("platforms;android-37.2")
+          [ -d "${BUILD_TOOLS_DIR}" ] || MISSING+=("build-tools;37.0.0")
+          if [ "${#MISSING[@]}" -gt 0 ]; then
+            SDKMANAGER="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+            yes | "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" --licenses >/dev/null || true
+            "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" "${MISSING[@]}"
+          fi
+          test -d "${NDK_DIR}"
+          test -f "${PLATFORM_JAR}"
+          test -d "${BUILD_TOOLS_DIR}"
+          echo "MGMEM_ANDROID_NDK=${NDK_DIR}" >> "$GITHUB_ENV"
+          echo "MGMEM_ANDROID_JAR=${PLATFORM_JAR}" >> "$GITHUB_ENV"
+      - name: Cache Gradle wrapper and dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-android-${{ runner.os }}-${{ hashFiles('bindings/android/buildscript-gradle.lockfile', 'bindings/android/settings-gradle.lockfile', 'bindings/android/gradle/wrapper/gradle-wrapper.properties', 'bindings/android/gradle/libs.versions.toml') }}
+          restore-keys: |
+            gradle-android-${{ runner.os }}-
+      - name: Build 3-ABI Android engineering candidate from clean git archive snapshot
+        run: |
+          set -euo pipefail
+          java -version
+          mkdir -p build/android-ci-prep/snapshot
+          git archive --format=tar HEAD | tar -x -C build/android-ci-prep/snapshot
+          python3 tools/source_lock.py --root build/android-ci-prep/snapshot --output build/android-ci-prep/source-lock.json
+          python3 -c 'import pathlib, secrets; pathlib.Path("build/android-ci-prep/private-identifiers.txt").write_text("ci-android-sentinel-" + secrets.token_hex(16) + "\n", encoding="utf-8")'
+          python3 tools/build_android_candidate.py \
+            --source-root build/android-ci-prep/snapshot \
+            --source-lock build/android-ci-prep/source-lock.json \
+            --ndk "${MGMEM_ANDROID_NDK}" \
+            --android-jar "${MGMEM_ANDROID_JAR}" \
+            --jdk "${JAVA_HOME}" \
+            --cmake "$(command -v cmake)" \
+            --ninja "$(command -v ninja)" \
+            --private-identifiers-file build/android-ci-prep/private-identifiers.txt \
+            --work-dir build/android-candidate-work \
+            --output dist/MeguvizMemory-Android-Candidate.zip \
+            --jobs 2
+      - name: Assemble release AAR, stage Maven Central artifacts, and build Central Portal bundle
+        run: |
+          set -euo pipefail
+          CANDIDATE_ZIP="${PWD}/dist/MeguvizMemory-Android-Candidate.zip"
+          CANDIDATE_SHA="$(sha256sum "${CANDIDATE_ZIP}" | awk '{print $1}')"
+          cd bindings/android
+          ./gradlew --no-daemon \
+            :mgmem-android:assembleRelease \
+            :mgmem-android:publishCentralPublicationToCentralStagingRepository \
+            :mgmem-android:bundleCentralPublication \
+            "-Pmgmem.candidateZip=${CANDIDATE_ZIP}" \
+            "-Pmgmem.candidateSha256=${CANDIDATE_SHA}"
+      - name: Independently inspect assembled AAR, sources/javadoc JARs, and Central Portal bundle
+        run: |
+          python3 - <<'PY'
+          import io
+          from pathlib import Path
+          import re
+          import struct
+          import subprocess
+          import sys
+          import tempfile
+          import zipfile
+
+          root = Path(".").resolve()
+          sys.path.insert(0, str(root / "tools"))
+          import build_android_candidate as cand_mod
+
+          version_props = (root / "bindings/android/gradle.properties").read_text(encoding="utf-8")
+          m_ver = re.search(r"(?m)^meguviz\.version=([0-9]+\.[0-9]+\.[0-9]+)\s*$", version_props)
+          if not m_ver:
+              raise SystemExit("Unable to read meguviz.version from bindings/android/gradle.properties")
+          version = m_ver.group(1)
+
+          cand_zip = root / "dist/MeguvizMemory-Android-Candidate.zip"
+          aar_path = root / "bindings/android/mgmem-android/build/outputs/aar/mgmem-android-release.aar"
+          bundle_path = root / f"bindings/android/mgmem-android/build/central-bundle/mgmem-android-{version}-central-bundle.zip"
+          if not aar_path.is_file():
+              raise SystemExit(f"Missing assembled AAR: {aar_path}")
+          if not bundle_path.is_file():
+              raise SystemExit(f"Missing Central bundle ZIP: {bundle_path}")
+
+          abis = ("arm64-v8a", "armeabi-v7a", "x86_64")
+          libs = ("libmgmem.so", "libmgmem_pressure_jni.so")
+          expected_so = {}
+          with zipfile.ZipFile(cand_zip) as cz:
+              for abi in abis:
+                  inner_aar = cz.read(f"android/{abi}/MeguvizMemory.aar")
+                  with zipfile.ZipFile(io.BytesIO(inner_aar)) as ia:
+                      for lib in libs:
+                          expected_so[(abi, lib)] = ia.read(f"jni/{abi}/{lib}")
+
+          repo_licenses = {
+              "META-INF/LICENSE": (root / "LICENSE").read_bytes(),
+              "META-INF/LICENSE-APACHENC": (root / "LICENSE-APACHENC").read_bytes(),
+              "META-INF/NOTICE": (root / "NOTICE").read_bytes(),
+          }
+          llvm_notice = (root / "third_party_notices/llvm-NOTICE.txt").read_bytes()
+
+          with zipfile.ZipFile(aar_path) as az:
+              meta_text = az.read("META-INF/com/android/build/gradle/aar-metadata.properties").decode("utf-8")
+              props = {}
+              for line in meta_text.splitlines():
+                  s = line.strip()
+                  if s and not s.startswith("#") and "=" in s:
+                      k, v = s.split("=", 1)
+                      props[k.strip()] = v.strip()
+              if props.get("minCompileSdk") != "27":
+                  raise SystemExit(f"Expected minCompileSdk=27, got {props!r}")
+              if "minCompileMinorSdk" in props:
+                  raise SystemExit(f"Unexpected minCompileMinorSdk in aar-metadata.properties: {props!r}")
+
+              so_checked = 0
+              for abi in abis:
+                  for lib in libs:
+                      ref = expected_so[(abi, lib)]
+                      if az.read(f"jni/{abi}/{lib}") != ref:
+                          raise SystemExit(f"AAR jni/{abi}/{lib} differs from candidate ZIP")
+                      module = "mgmem" if lib == "libmgmem.so" else "mgmem_pressure_jni"
+                      prefab_member = f"prefab/modules/{module}/libs/android.{abi}/{lib}"
+                      if az.read(prefab_member) != ref:
+                          raise SystemExit(f"AAR {prefab_member} differs from candidate ZIP")
+                      so_checked += 2
+              if so_checked != 12:
+                  raise SystemExit(f"Expected 12 .so comparisons, checked {so_checked}")
+
+              for lic_member, ref in {**repo_licenses, "META-INF/NOTICE-LLVM.txt": llvm_notice}.items():
+                  if az.read(lic_member) != ref:
+                      raise SystemExit(f"AAR {lic_member} differs from repository file")
+
+              proguard_bytes = az.read("proguard.txt")
+              cand_mod.validate_keep_rules(proguard_bytes)
+
+              classes_jar_bytes = az.read("classes.jar")
+              with tempfile.TemporaryDirectory(prefix="mgmem-aar-check-") as td:
+                  jar_file = Path(td) / "classes.jar"
+                  jar_file.write_bytes(classes_jar_bytes)
+                  class_names = []
+                  with zipfile.ZipFile(jar_file) as cj:
+                      for name in sorted(cj.namelist()):
+                          if name.endswith(".class"):
+                              raw = cj.read(name)
+                              if len(raw) < 8 or raw[:4] != b"\xca\xfe\xba\xbe":
+                                  raise SystemExit(f"Invalid class file in classes.jar: {name}")
+                              major = struct.unpack_from(">H", raw, 6)[0]
+                              if major > 52:
+                                  raise SystemExit(f"Classfile {name} targets Java major {major} > 52 (Java 8)")
+                              class_names.append(name[:-6].replace("/", "."))
+                  if not class_names:
+                      raise SystemExit("No classes found in AAR classes.jar")
+                  javap_out = subprocess.check_output(
+                      ["javap", "-p", "-s", "-cp", str(jar_file), *class_names],
+                      text=True,
+                  )
+                  native_decls = re.findall(r"(?m)^\s*[^\n]*\bnative\b[^\n]*\);\s*$", javap_out)
+                  if len(native_decls) != 39:
+                      raise SystemExit(f"Expected 39 JNI native declarations, found {len(native_decls)}")
+
+          with zipfile.ZipFile(bundle_path) as bz:
+              entries = [i.filename for i in bz.infolist() if not i.is_dir()]
+              if len(entries) != 25:
+                  raise SystemExit(f"Expected 25 files in Central bundle, got {len(entries)}: {entries}")
+              if any("maven-metadata" in e for e in entries):
+                  raise SystemExit(f"Central bundle must not contain maven-metadata.*: {entries}")
+              prefix = f"io/github/jichuo1/meguviz/mgmem-android/{version}/mgmem-android-{version}"
+              for suffix in ("-sources.jar", "-javadoc.jar"):
+                  jar_bytes = bz.read(prefix + suffix)
+                  with zipfile.ZipFile(io.BytesIO(jar_bytes)) as jz:
+                      for lic_member, ref in repo_licenses.items():
+                          if jz.read(lic_member) != ref:
+                              raise SystemExit(f"Bundle {suffix} {lic_member} differs from repository file")
+
+          print(f"Verified AAR ({so_checked} .so byte-identical, minCompileSdk=27, 4+3+3 licenses, Java 8, 39 JNI) and Central bundle (25 files, 0 maven-metadata.*)")
+          PY

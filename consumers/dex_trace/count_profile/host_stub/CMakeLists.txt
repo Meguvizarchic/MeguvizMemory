@@ -7,6 +7,11 @@ target_compile_definitions(dex_count_recorder_test PRIVATE MGMEM_COUNT_TESTING=1
 target_include_directories(dex_count_recorder_test PRIVATE "${ROOT}/include" "${ROOT}/consumers/dex_trace/count_profile"
   "${ROOT}/consumers/dex_trace" "${ROOT}/consumers/image")
 target_link_libraries(dex_count_recorder_test PRIVATE ${CMAKE_DL_LIBS})
+if(MSVC)
+  target_compile_options(dex_count_recorder_test PRIVATE /W4 /permissive- /utf-8)
+else()
+  target_compile_options(dex_count_recorder_test PRIVATE -Wall -Wextra -Wpedantic)
+endif()
 enable_testing()
 add_test(NAME dex_count_recorder_contract COMMAND dex_count_recorder_test)
 set_tests_properties(dex_count_recorder_contract PROPERTIES TIMEOUT 30)

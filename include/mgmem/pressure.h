@@ -9,6 +9,7 @@
 #ifndef MGMEM_PRESSURE_H
 #define MGMEM_PRESSURE_H
 #include <mgmem/mgmem.h>
+#ifndef MGMEM_PRESSURE_API
 #if defined(_WIN32) && defined(MGMEM_PRESSURE_SHARED)
 # if defined(MGMEM_PRESSURE_BUILDING)
 #  define MGMEM_PRESSURE_API __declspec(dllexport)
@@ -19,6 +20,7 @@
 # define MGMEM_PRESSURE_API __attribute__((visibility("default")))
 #else
 # define MGMEM_PRESSURE_API
+#endif
 #endif
 #ifdef __cplusplus
 extern "C" {

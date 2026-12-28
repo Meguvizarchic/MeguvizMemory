@@ -141,7 +141,9 @@ extern "C" mgmem_gpu_ahb_result mgmem_gpu_ahb_begin(mgmem_domain *domain,
 
 extern "C" mgmem_status mgmem_gpu_ahb_publish(mgmem_gpu_ahb *p, int32_t fd, int32_t *out) {
     if (out) *out = MGC_SUCCESS;
-    if (!p || !out || fd < -1 || p->state != mgmem_gpu_ahb::reserved) return MGMEM_INVALID_ARGUMENT;
+    if (!p || !out || fd < -1) return MGMEM_INVALID_ARGUMENT;
+    if (p->state == mgmem_gpu_ahb::uncertain) return MGMEM_PROVIDER_ERROR;
+    if (p->state != mgmem_gpu_ahb::reserved) return MGMEM_BUSY;
     const int retained = fd < 0 ? -1 : copy_fd(fd);
     if (fd >= 0 && retained < 0) return MGMEM_PROVIDER_ERROR;
     *out = mgc_android_set_acquire_fence(p->lease, fd);

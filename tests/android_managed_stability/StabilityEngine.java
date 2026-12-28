@@ -8,6 +8,8 @@
 
 package io.github.jichuo1.meguviz.memory.android;
 
+import java.nio.ByteBuffer;
+
 /** Real managed-domain operations; the observer owns identity, timeouts and progress. */
 final class StabilityEngine {
     interface Observer { void phase(String phase, int iteration) throws Exception; }
@@ -69,6 +71,16 @@ final class StabilityEngine {
         byte[] bytes = new byte[128]; act("lease_read", () -> lease.read(0, bytes, 0, bytes.length));
         for (byte value : bytes) require(value == 0);
         act("lease_write", () -> lease.write(0, new byte[]{17, 29}, 0, 2));
+        act("lease_direct_buffer", () -> {
+            final ByteBuffer[] view = new ByteBuffer[1];
+            lease.withDirectBuffer(0, 16, buf -> {
+                view[0] = buf;
+                require(buf.isDirect() && !buf.isReadOnly() && buf.capacity() == 16 &&
+                        buf.get(0) == 17 && buf.get(1) == 29);
+                buf.put(2, (byte) 43);
+            });
+            require(view[0] != null && view[0].limit() == 0);
+        });
         ManagedMemoryDomain.Pressure p = call("attach_pressure", () -> d.attachPressure(4096, 1024));
         phase(arena ? "arena_pressure" : "system_pressure", iteration);
         event(p, ManagedMemoryDomain.Pressure.CRITICAL);
@@ -86,8 +98,8 @@ final class StabilityEngine {
         waitPressure(p);
         require(call("domain_state", d::state) == ManagedMemoryDomain.CLOSING);
         ds = call("domain_snapshot", d::snapshot); require(ds != null && ds[3] > 0 && ds[7] == 128 && ds[8] == 1 && ds[9] == 1);
-        byte[] actual = new byte[2]; act("lease_read", () -> lease.read(0, actual, 0, 2));
-        require(actual[0] == 17 && actual[1] == 29);
+        byte[] actual = new byte[3]; act("lease_read", () -> lease.read(0, actual, 0, 3));
+        require(actual[0] == 17 && actual[1] == 29 && actual[2] == 43);
         act("lease_write", () -> lease.write(1, new byte[]{31}, 0, 1));
         act("lease_read", () -> lease.read(1, actual, 0, 1)); require(actual[0] == 31);
         phase(arena ? "arena_lease_release" : "system_lease_release", iteration);

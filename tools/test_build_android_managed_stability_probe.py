@@ -123,6 +123,10 @@ class StabilityBuilderTests(unittest.TestCase):
 
     def test_expected_jni_count_matches_current_declarations(self):
         self.assertEqual(probe.EXPECTED_JNI_COUNT, 39)
+        self.assertEqual(probe.base.DEFAULT_PLATFORM, 'android-37.2')
+        self.assertIn('tools/_android_probe_common.py', probe.SOURCES)
+        self.assertIn('tools/_android_round_common.py', probe.SOURCES)
+        probe.verify_manifest(TREE, BADGING.replace('arm64-v8a', 'armeabi-v7a'), 'armeabi-v7a')
 
 
 if __name__ == '__main__': unittest.main()

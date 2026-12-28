@@ -456,6 +456,55 @@ class CandidateContracts(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, 'work_dir_not_fresh'):
                         subject.fresh_work_directory(dangling_work, build.resolve())
 
+    @unittest.skipIf(os.name == 'nt', 'POSIX multicall symlink fixture')
+    def test_toolchain_preserves_multicall_symlink_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            host = 'darwin-x86_64' if sys.platform == 'darwin' else 'linux-x86_64'
+            ndk = root / 'ndk'
+            llvm = ndk / 'toolchains/llvm/prebuilt' / host / 'bin'
+            llvm.mkdir(parents=True)
+            (ndk / 'build/cmake').mkdir(parents=True)
+            (ndk / 'build/cmake/android.toolchain.cmake').write_bytes(b'# toolchain')
+            jdk = root / 'jdk'
+            (jdk / 'bin').mkdir(parents=True)
+            for name in ('javac', 'javap'):
+                (jdk / 'bin' / name).write_bytes(b'jdk')
+            cmake = root / 'cmake'; cmake.write_bytes(b'cmake')
+            ninja = root / 'ninja'; ninja.write_bytes(b'ninja')
+            jar = root / 'android.jar'; jar.write_bytes(b'jar')
+            objcopy = llvm / 'llvm-objcopy'
+            objcopy.write_text('#!/bin/sh\ncase "$0" in */llvm-strip) exit 0;; *) exit 1;; esac\n', encoding='ascii')
+            objcopy.chmod(0o755)
+            (llvm / 'llvm-strip').symlink_to(objcopy.name)
+            for name in ('llvm-readelf', 'llvm-readobj', 'llvm-nm', 'llvm-ar', 'clang++', 'ld.lld'):
+                (llvm / name).write_bytes(b'tool:' + name.encode())
+            args = type('Args', (), {'ndk': ndk, 'cmake': cmake, 'ninja': ninja, 'jdk': jdk, 'android_jar': jar})()
+            tools = subject.toolchain(args)
+            self.assertEqual(tools['llvm-strip'].name, 'llvm-strip')
+            self.assertEqual(subprocess.run([tools['llvm-strip']], check=False).returncode, 0)
+            self.assertEqual(subprocess.run([tools['llvm-strip'].resolve()], check=False).returncode, 1)
+            self.assertEqual(subject.file_identity(tools['llvm-strip']), subject.file_identity(objcopy))
+            (llvm / 'llvm-strip').unlink()
+            (llvm / 'llvm-strip').symlink_to('missing-target')
+            with self.assertRaisesRegex(ValueError, 'toolchain_file_missing'):
+                subject.toolchain(args)
+
+    def test_shared_helpers_markers_and_reason(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            build = Path(tmp) / 'build'; build.mkdir()
+            markers_file = build / 'markers.txt'
+            markers_file.write_text('\ufeffAlphaToken\n\n  BetaToken  \n', encoding='utf-8')
+            self.assertEqual(subject.load_private_markers(markers_file, build.resolve()), ['alphatoken', 'betatoken'])
+            markers_file.write_text('ab\n', encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'invalid_private_markers'):
+                subject.load_private_markers(markers_file, build.resolve())
+            outside = Path(tmp) / 'outside.txt'; outside.write_text('validtoken\n', encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'private_markers_outside_build'):
+                subject.load_private_markers(outside, build.resolve())
+        self.assertEqual(subject.format_safe_reason(ValueError('valid_code-1')), 'valid_code-1')
+        self.assertEqual(subject.format_safe_reason(ValueError('contains /path/secret')), 'ValueError')
+
 
 if __name__ == '__main__':
     unittest.main()

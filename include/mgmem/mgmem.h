@@ -11,6 +11,7 @@
 
 #include <stdint.h>
 
+#ifndef MGMEM_API
 #if defined(_WIN32) && defined(MGMEM_SHARED)
 # if defined(MGMEM_BUILDING)
 #  define MGMEM_API __declspec(dllexport)
@@ -21,6 +22,7 @@
 # define MGMEM_API __attribute__((visibility("default")))
 #else
 # define MGMEM_API
+#endif
 #endif
 
 #ifdef __cplusplus

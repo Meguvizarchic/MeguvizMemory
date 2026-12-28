@@ -56,7 +56,7 @@ public final class PackedDanmakuReader implements AutoCloseable {
             throw new IllegalArgumentException("packed input bounds");
         ScanProvider selected = nativeAvailable ? nativeScan : jvmScan;
         if (selected == null) throw new IllegalArgumentException("selected scan provider missing");
-        if (reply.length > MAX_REPLY_BYTES) return null;
+        if (reply.length > MAX_REPLY_BYTES || 8L + reply.length > maxVisiblePayloadBytes) return null;
         int[] result = selected.scan();
         if (result == null) return null;
         try { return borrowImmutable(result, reply, maxVisiblePayloadBytes); }

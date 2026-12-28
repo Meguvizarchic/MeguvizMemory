@@ -6,9 +6,16 @@ find_package(MeguvizMemory CONFIG REQUIRED)
 find_package(MeguvizCompute CONFIG REQUIRED)
 
 if(ANDROID)
-  if(ANDROID_PLATFORM MATCHES "([0-9]+)$" AND CMAKE_MATCH_1 LESS 26)
+  unset(_mgmem_gpu_ahb_api)
+  if(ANDROID_PLATFORM MATCHES "([0-9]+)$")
+    set(_mgmem_gpu_ahb_api "${CMAKE_MATCH_1}")
+  elseif(DEFINED ANDROID_NATIVE_API_LEVEL AND ANDROID_NATIVE_API_LEVEL MATCHES "([0-9]+)$")
+    set(_mgmem_gpu_ahb_api "${CMAKE_MATCH_1}")
+  endif()
+  if(DEFINED _mgmem_gpu_ahb_api AND _mgmem_gpu_ahb_api LESS 26)
     message(FATAL_ERROR "AHardwareBuffer requires Android API 26 or newer")
   endif()
+  unset(_mgmem_gpu_ahb_api)
   add_library(mgmem_gpu_ahb_bridge STATIC src/gpu_ahb.cpp)
   target_compile_features(mgmem_gpu_ahb_bridge PUBLIC cxx_std_17)
   target_compile_options(mgmem_gpu_ahb_bridge PRIVATE
@@ -18,7 +25,7 @@ if(ANDROID)
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
   target_link_libraries(mgmem_gpu_ahb_bridge PUBLIC MeguvizMemory::mgmem MeguvizCompute::core android)
-  set_target_properties(mgmem_gpu_ahb_bridge PROPERTIES EXPORT_NAME gpu_ahb CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON)
+  set_target_properties(mgmem_gpu_ahb_bridge PROPERTIES EXPORT_NAME gpu_ahb CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON VISIBILITY_INLINES_HIDDEN ON)
   add_library(MeguvizMemoryGpuAhbBridge::gpu_ahb ALIAS mgmem_gpu_ahb_bridge)
   install(TARGETS mgmem_gpu_ahb_bridge EXPORT MeguvizMemoryGpuAhbBridgeTargets ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
   install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
@@ -32,6 +39,13 @@ if(ANDROID)
   install(FILES ${CMAKE_CURRENT_BINARY_DIR}/MeguvizMemoryGpuAhbBridgeConfig.cmake
     ${CMAKE_CURRENT_BINARY_DIR}/MeguvizMemoryGpuAhbBridgeConfigVersion.cmake
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/MeguvizMemoryGpuAhbBridge)
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../LICENSE")
+    install(FILES
+      "${CMAKE_CURRENT_SOURCE_DIR}/../../LICENSE"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../../LICENSE-APACHENC"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../../NOTICE"
+      DESTINATION ${CMAKE_INSTALL_DATADIR}/MeguvizMemoryGpuAhbBridge/licenses)
+  endif()
 else()
   enable_testing()
   add_executable(mgmem_gpu_ahb_tests tests/gpu_ahb_tests.cpp src/gpu_ahb.cpp)

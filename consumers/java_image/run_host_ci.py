@@ -45,6 +45,7 @@ def main() -> int:
     parser.add_argument('--java-home', type=Path, default=os.environ.get('JAVA_HOME'), help='Existing JDK 9+; defaults to JAVA_HOME')
     parser.add_argument('--cmake', help='Existing CMake executable; defaults to PATH')
     parser.add_argument('--generator', help='Optional CMake generator, e.g. Ninja')
+    parser.add_argument('--cmake-arg', action='append', default=[], help='Additional CMake configure argument for C++ targets')
     args = parser.parse_args()
     if os.name != 'nt' and not sys.platform.startswith('linux'):
         parser.error('This host fixture supports Windows and Linux')
@@ -89,6 +90,7 @@ def main() -> int:
     source_paths = [ADAPTER_SOURCE, MANAGED_SOURCE, root / 'src/mgmem.cpp', root / 'include/mgmem/mgmem.h',
         root / 'include/mgmem/pressure.h', root / 'include/mgmem/android_borrow_jni.h',
         root / 'include/mgmem/android_pressure_jni.h', root / 'adapters/android/native/borrow_jni.cpp',
+        root / 'adapters/android/native/jni_handle_map.hpp',
         root / 'adapters/android/native/pressure.cpp',
         root / 'adapters/android/native/pressure_jni.cpp', root / 'adapters/android/native/workspace_jni.cpp',
         CONSUMER / 'runtime/CMakeLists.txt',
@@ -128,7 +130,7 @@ def main() -> int:
         command = [cmake, '-S', source, '-B', build]
         if args.generator:
             command += ['-G', args.generator]
-        command += ['-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_PREFIX_PATH=' + str(sdk), *options]
+        command += ['-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_PREFIX_PATH=' + str(sdk), *args.cmake_arg, *options]
         run(label, command)
 
     jni_build, jni_prefix = out / 'jni-build', out / 'jni-install'

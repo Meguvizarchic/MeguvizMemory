@@ -126,5 +126,48 @@ class MergeTests(unittest.TestCase):
                         subject.merge(source, digest, failing)
                 self.assertFalse(list((root / 'dist').glob('*.pending')))
 
+    def test_output_under_build_subdirectory_is_allowed(self):
+        build_dir = subject.ROOT / 'build'
+        build_dir.mkdir(exist_ok=True)
+        data = candidate()
+        digest = hashlib.sha256(data).hexdigest()
+        with tempfile.TemporaryDirectory(prefix='universal-aar-offline-', dir=build_dir) as tmp:
+            root = Path(tmp); source = root / 'candidate.zip'; source.write_bytes(data)
+            output = root / 'build/android-universal/merged.aar'
+            with patch.object(subject, 'ROOT', root):
+                result = subject.merge(source, digest, output)
+                self.assertEqual(result['state'], 'PASS_MERGED_CANDIDATE_BYTES_ONLY')
+                self.assertTrue(output.is_file())
+                self.assertFalse(list(output.parent.glob('*.pending')))
+
+    def test_output_outside_dist_or_build_is_rejected(self):
+        build_dir = subject.ROOT / 'build'
+        build_dir.mkdir(exist_ok=True)
+        data = candidate()
+        digest = hashlib.sha256(data).hexdigest()
+        with tempfile.TemporaryDirectory(prefix='universal-aar-offline-', dir=build_dir) as tmp:
+            root = Path(tmp); source = root / 'candidate.zip'; source.write_bytes(data)
+            with patch.object(subject, 'ROOT', root):
+                for bad in (root / 'other/merged.aar', root / 'build/../other/merged.aar'):
+                    with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, 'output_must_be_dist_or_build_aar'):
+                        subject.merge(source, digest, bad)
+
+    def test_candidate_symlink_is_rejected(self):
+        if os.name == 'nt':
+            self.skipTest('POSIX symlink fixture')
+        build_dir = subject.ROOT / 'build'
+        build_dir.mkdir(exist_ok=True)
+        data = candidate()
+        digest = hashlib.sha256(data).hexdigest()
+        with tempfile.TemporaryDirectory(prefix='universal-aar-offline-', dir=build_dir) as tmp:
+            root = Path(tmp); (root / 'dist').mkdir()
+            real_candidate = root / 'real-candidate.zip'; real_candidate.write_bytes(data)
+            link_candidate = root / 'link-candidate.zip'; link_candidate.symlink_to(real_candidate)
+            output = root / 'dist/merged.aar'
+            with patch.object(subject, 'ROOT', root):
+                with self.assertRaisesRegex(ValueError, 'candidate_symlink_rejected'):
+                    subject.merge(link_candidate, digest, output)
+                self.assertFalse(output.exists())
+
 
 if __name__ == '__main__': unittest.main()

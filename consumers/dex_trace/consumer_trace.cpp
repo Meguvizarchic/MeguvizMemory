@@ -150,7 +150,11 @@ std::string core_module_path_hex() {
     if (path.empty() || path.size() > 131072) throw std::runtime_error("core_module_identity_unavailable");
     static constexpr char hex[] = "0123456789abcdef";
     std::string result; result.reserve(path.size() * 2);
-    for (unsigned char byte : path) { result.push_back(hex[byte >> 4]); result.push_back(hex[byte & 15]); }
+    for (char ch : path) {
+        const auto byte = static_cast<unsigned char>(ch);
+        result.push_back(hex[byte >> 4]);
+        result.push_back(hex[byte & 15]);
+    }
     return result;
 }
 }
