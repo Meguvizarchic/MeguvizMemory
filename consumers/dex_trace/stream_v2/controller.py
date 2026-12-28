@@ -229,11 +229,11 @@ def run(args):
             code, stdout, stderr = capture.run_bounded(old.python_command(WORKER, '--request', str(request_path),
                 '--timeout-seconds', str(min(args.timeout_seconds, max(1, int(remaining(deadline)))))),
                 min(args.timeout_seconds, remaining(deadline)), stdout_limit=CONTROL, stderr_limit=CONTROL, env=child_env)
-            require(type(code) is int and code == 0 and not stderr, 'worker_process_incomplete')
             for suffix, raw in (('.worker.stdout', stdout), ('.worker.stderr', stderr)):
                 output_path = out / (name + suffix)
                 write_budgeted(output_path, raw, budget)
                 outputs.append((output_path, CONTROL, len(raw), hashlib.sha256(raw).hexdigest()))
+            require(type(code) is int and code == 0 and not stderr, 'worker_process_incomplete')
             value = worker_terminal(stdout)
             check_worker(value, variant, case, scan, checksum.hexdigest(), core_hash)
             results.append({'variant':variant, 'case':case, 'events':scan['event_count'], 'sites':scan['site_count'],

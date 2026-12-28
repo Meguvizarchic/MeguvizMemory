@@ -76,7 +76,10 @@ def load_classification(payload) -> dict:
             raise PolicyError("classification row missing id")
         if row["id"] in result:
             raise PolicyError(f"duplicate classification id {row['id']!r}")
-        result[row["id"]] = row.get("classification")
+        classification = row.get("classification")
+        if not isinstance(classification, str) or not classification:
+            raise PolicyError(f"classification row {row['id']!r} missing classification")
+        result[row["id"]] = classification
     return result
 
 
@@ -151,9 +154,6 @@ def validate(policy_payload, classification_payload, shadows: dict,
             errors.append({"site_id": site, "reason": "classification_mismatch",
                            "mode": mode, "classification": classification})
             continue
-        if classification == "uncertain" and mode not in ("shadow", "system"):
-            errors.append({"site_id": site, "reason": "uncertain_site_needs_shadow_first"})
-            continue
         if mode == "system" and classification == "excluded":
             errors.append({"site_id": site, "reason": "excluded_site_must_not_adopt"})
             continue
@@ -217,18 +217,21 @@ def main(argv=None) -> int:
             site, sep, name = item.partition("=")
             if not sep or not site or not name:
                 raise PolicyError(f"--shadow expects site=path, got {item!r}")
+            if site in shadows:
+                raise PolicyError(f"duplicate --shadow for site {site!r}")
             raw = Path(name).read_bytes()
             shadows[site] = (hashlib.sha256(raw).hexdigest(),
                              json.loads(raw.decode("utf-8-sig")))
         receipt = validate(_load_json(args.policy), _load_json(args.classification), shadows)
+        text = json.dumps(receipt, indent=2, ensure_ascii=False) + "\n"
+        if args.output:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_text(text, encoding="utf-8", newline="\n")
+        else:
+            print(text, end="")
     except (OSError, UnicodeDecodeError, json.JSONDecodeError, PolicyError) as failure:
         print(f"validate_allocation_policy: {failure}", file=sys.stderr)
         return 1
-    text = json.dumps(receipt, indent=2, ensure_ascii=False) + "\n"
-    if args.output:
-        args.output.write_text(text, encoding="utf-8")
-    else:
-        print(text, end="")
     return 0 if receipt["result"] == "PASS" else 1
 
 

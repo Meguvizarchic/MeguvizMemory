@@ -13,10 +13,10 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import secrets
 import struct
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -25,9 +25,11 @@ import paired_replay_worker as subject
 
 class ReplayWorkerTests(unittest.TestCase):
     def setUp(self):
+        (subject.ROOT / 'build').mkdir(exist_ok=True)
         build = subject.bounded.build_root()
-        self.root = build / ('dex-replay-worker-contract-' + secrets.token_hex(12))
-        self.root.mkdir()
+        self.temp = tempfile.TemporaryDirectory(prefix='dex-replay-worker-contract-', dir=build)
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
         self.input = self.root / 'input.dex'
         self.input.write_bytes(b'dex\nABCD')
         self.stdout = self.root / 'case.stdout'

@@ -94,6 +94,9 @@ class NativePressureProbeContracts(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 probe.native_descriptors(bad)
 
+    def test_expected_jni_count_matches_current_declarations(self):
+        self.assertEqual(probe.EXPECTED_JNI_COUNT, 39)
+
 
 if __name__ == '__main__':
     unittest.main()

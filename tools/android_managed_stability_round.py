@@ -127,7 +127,7 @@ def verify_local(apk,aar,sdk_core,build,abi,tools):
     for name in builder.SOURCES:
         path=workspace_file(ROOT/name); item=built.get('source_identities',{}).get(name,{})
         require(item.get('bytes')==path.stat().st_size and item.get('sha256')==digest(path),'build_source_drift')
-    require(built.get('r8_evidence',{}).get('native_method_count')==37 and
+    require(built.get('r8_evidence',{}).get('native_method_count')==builder.EXPECTED_JNI_COUNT and
             built['r8_evidence'].get('managed_native_signatures_retained') is True and
             built['r8_evidence'].get('shrink_witness_removed') is True,'r8_evidence_missing')
     with zipfile.ZipFile(apk) as app, zipfile.ZipFile(aar) as library:
@@ -154,7 +154,7 @@ def verify_local(apk,aar,sdk_core,build,abi,tools):
             path=workspace_file(logdir/(label+'.'+stream));require(digest(path)==row.get(stream+'_sha256'),'build_log_drift')
         steps[label]=logdir/(label+'.stdout')
     expected={base.JAVA_PACKAGE+klass:builder.native_declarations(steps['javap-'+klass].read_text(encoding='utf-8')) for klass in base.NATIVE_CLASSES}
-    require(sum(map(len,expected.values()))==37,'jni_count_invalid')
+    require(sum(map(len,expected.values()))==builder.EXPECTED_JNI_COUNT,'jni_count_invalid')
     base.validate_dex(steps['dexdump'].read_text(encoding='utf-8'),expected)
     builder.verify_shrink_usage(workspace_file(build.parent/'r8-usage.txt').read_text(encoding='utf-8'))
     return built
@@ -630,9 +630,13 @@ def run(args):
         if stdout_file and not stdout_file.closed: stdout_file.close()
         if stderr_file and not stderr_file.closed: stderr_file.close()
         receipt['finished_at_utc'] = utc()
+        publication_failed = False
         try: save()
         except Exception:
-            print(json.dumps({'state': 'INCOMPLETE_RECEIPT_PUBLICATION'})); return 2
+            publication_failed = True
+            print(json.dumps({'state': 'INCOMPLETE_RECEIPT_PUBLICATION'}))
+    if publication_failed:
+        return 2
     print(json.dumps({'state': receipt['state'], 'reason': receipt.get('reason'),
                       'freezer_observation': receipt['freezer_observation'],
                       'foreground_window_state': receipt['foreground_window_state']}))

@@ -9,7 +9,9 @@
 """Synthetic archive contracts only; no Android runtime or device execution."""
 import hashlib
 import io
+import os
 from pathlib import Path
+import struct
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -25,11 +27,26 @@ def archive(entries):
     return output.getvalue()
 
 
+def synthetic_elf(kind, machine, elf_type=3, align=16384):
+    raw = bytearray(160)
+    raw[:6] = b'\x7fELF' + bytes((kind, 1))
+    struct.pack_into('<HH', raw, 16, elf_type, machine)
+    if kind == 2:
+        struct.pack_into('<Q', raw, 32, 64)
+        struct.pack_into('<HH', raw, 54, 56, 1)
+        struct.pack_into('<IIQQQQQQ', raw, 64, 1, 5, 0, 0, 0, 128, 128, align)
+    else:
+        struct.pack_into('<I', raw, 28, 52)
+        struct.pack_into('<HH', raw, 42, 32, 1)
+        struct.pack_into('<IIIIIIII', raw, 52, 1, 0, 0, 0, 96, 96, 5, align)
+    return bytes(raw)
+
+
 def candidate(change=None):
     outer = {}
     for abi, (kind, machine) in subject.ABIS.items():
-        core = bytearray(24); core[:6] = b'\x7fELF' + bytes((kind, 1)); core[18:20] = machine.to_bytes(2, 'little')
-        sdk = {'lib/' + name: bytes(core) + name.encode() for name in subject.LIBS}
+        core = synthetic_elf(kind, machine)
+        sdk = {'lib/' + name: core + name.encode() for name in subject.LIBS}
         aar = {name: name.encode() for name in subject.COMMON}
         aar.update({'jni/' + abi + '/' + name: data for name, data in zip(subject.LIBS, sdk.values())})
         if change: change(abi, aar, sdk)
@@ -40,7 +57,9 @@ def candidate(change=None):
 
 class MergeTests(unittest.TestCase):
     def run_fixture(self, data, expected=None, existing=False):
-        with tempfile.TemporaryDirectory(prefix='universal-aar-offline-', dir=subject.ROOT / 'build') as tmp:
+        build_dir = subject.ROOT / 'build'
+        build_dir.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='universal-aar-offline-', dir=build_dir) as tmp:
             root = Path(tmp); (root / 'dist').mkdir(); source = root / 'candidate.zip'; source.write_bytes(data)
             output = root / 'dist/merged.aar'
             if existing: output.write_bytes(b'preserve-existing')
@@ -52,8 +71,11 @@ class MergeTests(unittest.TestCase):
                     return
                 result = subject.merge(source, expected or hashlib.sha256(data).hexdigest(), output)
                 with zipfile.ZipFile(output) as package:
-                    self.assertEqual(len(package.namelist()), 11)
+                    self.assertEqual(len(package.namelist()), len(subject.COMMON) + len(subject.ABIS) * len(subject.LIBS))
                     self.assertEqual({n: package.read(n) for n in package.namelist()}, subject.members(data))
+                    for info in package.infolist():
+                        self.assertEqual(info.create_system, 3)
+                        self.assertEqual(info.external_attr, 0o644 << 16)
                 self.assertFalse(list(output.parent.glob('*.pending')))
                 self.assertEqual(result['apk_built_from_universal_aar'], 'NOT_RUN')
 
@@ -73,6 +95,36 @@ class MergeTests(unittest.TestCase):
     def test_extra_native_member(self):
         def change(abi, aar, sdk): aar['jni/' + abi + '/extra.so'] = b'extra'
         with self.assertRaisesRegex(ValueError, 'aar_member_closure_mismatch'): self.run_fixture(candidate(change))
+    def test_non_shared_elf_and_non_16k_load_are_rejected(self):
+        def non_dyn(abi, aar, sdk):
+            if abi == 'arm64-v8a':
+                bad = synthetic_elf(2, 183, elf_type=2)
+                aar['jni/arm64-v8a/libmgmem.so'] = bad; sdk['lib/libmgmem.so'] = bad
+        with self.assertRaisesRegex(ValueError, 'native_architecture_mismatch'): self.run_fixture(candidate(non_dyn))
+        def bad_align(abi, aar, sdk):
+            if abi == 'armeabi-v7a':
+                bad = synthetic_elf(1, 40, align=4096)
+                aar['jni/armeabi-v7a/libmgmem.so'] = bad; sdk['lib/libmgmem.so'] = bad
+        with self.assertRaisesRegex(ValueError, 'elf_not_16k_load_aligned'): self.run_fixture(candidate(bad_align))
+
+    def test_dangling_output_and_pending_cleanup_on_failure(self):
+        build_dir = subject.ROOT / 'build'
+        build_dir.mkdir(exist_ok=True)
+        data = candidate()
+        digest = hashlib.sha256(data).hexdigest()
+        with tempfile.TemporaryDirectory(prefix='universal-aar-offline-', dir=build_dir) as tmp:
+            root = Path(tmp); (root / 'dist').mkdir(); source = root / 'candidate.zip'; source.write_bytes(data)
+            with patch.object(subject, 'ROOT', root):
+                if os.name != 'nt':
+                    dangling = root / 'dist/dangling.aar'
+                    dangling.symlink_to(root / 'dist/missing-target.aar')
+                    with self.assertRaisesRegex(ValueError, 'output_already_exists'):
+                        subject.merge(source, digest, dangling)
+                failing = root / 'dist/fail.aar'
+                with patch.object(subject, 'publish_no_replace', side_effect=OSError('simulated publish failure')):
+                    with self.assertRaises(OSError):
+                        subject.merge(source, digest, failing)
+                self.assertFalse(list((root / 'dist').glob('*.pending')))
 
 
 if __name__ == '__main__': unittest.main()

@@ -84,10 +84,11 @@ class ShadowTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             trace = Path(tmp) / "trace.jsonl"
             trace.write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
-            out = Path(tmp) / "shadow.json"
+            out = Path(tmp) / "nested" / "shadow.json"
             code = shadow.main(["--trace", str(trace), "--chunk", "4096",
                                 "--site", "demo", "--output", str(out)])
             self.assertEqual(code, 0)
+            self.assertNotIn(b"\r\n", out.read_bytes())
             report = json.loads(out.read_text(encoding="utf-8"))
             self.assertEqual(report["site"], "demo")
             self.assertEqual(report["requests"], 64)

@@ -28,19 +28,22 @@ public final class ManagedPressureSample {
     private ManagedMemoryDomain.Allocation owner;
     private ManagedMemoryDomain.Lease lease;
     private boolean openAttempted;
+    private boolean opened;
     private boolean closing;
     private boolean closed;
+    private boolean finalSnapshotVerified;
 
     /** Create on a worker and keep this object until cleanup succeeds. */
     public ManagedPressureSample(Context context) {
-        if (Looper.myLooper() == Looper.getMainLooper()) throw new IllegalStateException("worker required");
+        requireWorker();
         if (context == null || context.getApplicationContext() == null)
             throw new IllegalArgumentException("application context required");
         application = context.getApplicationContext();
     }
 
     private void requireWorker() {
-        if (Looper.myLooper() == Looper.getMainLooper()) throw new IllegalStateException("worker required");
+        Looper mainLooper = Looper.getMainLooper();
+        if (mainLooper != null && Looper.myLooper() == mainLooper) throw new IllegalStateException("worker required");
     }
 
     /** Registers Android callbacks and creates a small, explicitly owned workspace.
@@ -61,6 +64,7 @@ public final class ManagedPressureSample {
         lease.read(0, output, 0, output.length);
         for (int i = 0; i < input.length; ++i)
             if (input[i] != output[i]) throw new IllegalStateException("workspace contents differ");
+        opened = true;
     }
 
     /** A direct synthetic request, not an Android low-memory observation. */
@@ -85,7 +89,7 @@ public final class ManagedPressureSample {
      * Only BUSY (known not admitted) is retried. An accepted ticket is never resubmitted. */
     public EventObservation submitSyntheticCriticalOnWorker() throws InterruptedException {
         requireWorker();
-        if (closing || lease == null || pressure == null) throw new IllegalStateException("workspace not open");
+        if (!opened || closing || lease == null || pressure == null) throw new IllegalStateException("workspace not open");
         long deadline = System.nanoTime() + WAIT_NANOS;
         long ticket;
         do {
@@ -93,7 +97,10 @@ public final class ManagedPressureSample {
             if (ticket != -BUSY) break;
             if (System.nanoTime() - deadline < 0) Thread.sleep(5);
         } while (System.nanoTime() - deadline < 0);
-        if (ticket <= 0) return observation(0, EVENT_REJECTED, ticket == 0 ? 9 : (int)-ticket, 0);
+        if (ticket <= 0) {
+            int code = ticket < 0 && ticket >= -Integer.MAX_VALUE ? (int)-ticket : 9;
+            return observation(0, EVENT_REJECTED, code, 0);
+        }
         while (System.nanoTime() - deadline < 0) {
             long[] result = pressure.eventResult(ticket);
             if (result == null || result.length != 4 || result[2] != ticket)
@@ -164,11 +171,15 @@ public final class ManagedPressureSample {
         if (state == ManagedMemoryDomain.QUARANTINED)
             throw new IllegalStateException("domain quarantined: " + domain.failureStatus());
         if (state != ManagedMemoryDomain.CLOSED) return false;
-        long[] finalSnapshot = domain.snapshot();
-        if (finalSnapshot == null || finalSnapshot.length != 10 || finalSnapshot[0] != ManagedMemoryDomain.CLOSED ||
-                finalSnapshot[1] != 2 || finalSnapshot[3] != 0 || finalSnapshot[4] != 0 ||
-                finalSnapshot[6] != 0 || finalSnapshot[7] != 0 || finalSnapshot[8] != 0 || finalSnapshot[9] != 0)
-            throw new IllegalStateException("final domain accounting unavailable");
+        if (!finalSnapshotVerified) {
+            long[] finalSnapshot = domain.snapshot();
+            if (finalSnapshot == null || finalSnapshot.length != 10 || finalSnapshot[0] != ManagedMemoryDomain.CLOSED ||
+                    finalSnapshot[1] != 2 || finalSnapshot[3] != 0 || finalSnapshot[4] != 0 ||
+                    finalSnapshot[6] != 0 || finalSnapshot[7] != 0 || finalSnapshot[8] != 0 || finalSnapshot[9] != 0 ||
+                    finalSnapshot[5] < 0)
+                throw new IllegalStateException("final domain accounting unavailable");
+            finalSnapshotVerified = true;
+        }
         domain.forgetClosed();
         domain = null; pressure = null; backend = null; closed = true;
         return true;

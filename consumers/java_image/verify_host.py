@@ -19,7 +19,41 @@ import zipfile
 ROOT=Path(__file__).resolve().parents[2]
 
 
+MAX_CLASS_BYTES=16*1024*1024
+
+
 def sha(data):return hashlib.sha256(data).hexdigest()
+
+
+def sha_file(path):
+    h=hashlib.sha256()
+    with Path(path).open('rb') as stream:
+        for chunk in iter(lambda:stream.read(1024*1024),b''):h.update(chunk)
+    return h.hexdigest()
+
+
+def strict_json(text):
+    def no_dups(pairs):
+        out={}
+        for k,v in pairs:
+            if k in out:raise ValueError('duplicate json key: '+k)
+            out[k]=v
+        return out
+    def no_const(token):raise ValueError('non-finite json constant: '+token)
+    return json.loads(text,object_pairs_hook=no_dups,parse_constant=no_const)
+
+
+def read_zip_bounded(jar,name,limit=MAX_CLASS_BYTES):
+    with jar.open(name,'r') as stream:
+        data=stream.read(limit+1)
+    if len(data)>limit:raise RuntimeError('jar entry exceeds size limit: '+name)
+    return data
+
+
+def _prepend_env(env,key,dirs):
+    existing=env.get(key,'')
+    prefix=os.pathsep.join(dirs)
+    env[key]=prefix+(os.pathsep+existing if existing else '')
 
 
 def oracle(width,height,rgb):
@@ -44,30 +78,40 @@ def main():
     if not all(p.is_file() for p in inputs) or not a.classes.is_dir():ap.error('existing installed/build inputs required')
     out.mkdir(parents=True);logs=out/'private-logs';logs.mkdir()
     source=ROOT/'adapters/android/java/io/github/jichuo1/meguviz/memory/android/NativeMemoryLease.java'
-    source_before=sha(source.read_bytes())
+    source_before=sha_file(source)
     managed_source=ROOT/'adapters/android/java/io/github/jichuo1/meguviz/memory/android/ManagedMemoryDomain.java'
-    managed_before=sha(managed_source.read_bytes())
+    managed_before=sha_file(managed_source)
     source_paths={'memory_core':'src/mgmem.cpp','memory_header':'include/mgmem/mgmem.h',
+        'pressure_core':'adapters/android/native/pressure.cpp',
         'pressure_jni':'adapters/android/native/pressure_jni.cpp',
         'borrow_jni':'adapters/android/native/borrow_jni.cpp',
         'workspace_jni':'adapters/android/native/workspace_jni.cpp',
         'host_jni_cmake':'consumers/java_image/runtime/CMakeLists.txt',
         'consumer_cmake':'consumers/java_image/CMakeLists.txt',
+        'reference_common':'consumers/image/image_common.hpp',
         'pressure_retry_test':'consumers/java_image/tests/PressureRetryJvmTest.java',
         'verification_script':'consumers/java_image/verify_host.py'}
-    source_hashes={name:sha((ROOT/path).read_bytes()) for name,path in source_paths.items()}
+    source_hashes={name:sha_file(ROOT/path) for name,path in source_paths.items()}
     compiled=out/'compiled-adapter';compiled.mkdir()
     commands=[]
     def run(label,cmd,env,success):
-        r=subprocess.run([str(x) for x in cmd],cwd=ROOT,env=env,capture_output=True,timeout=90,check=False)
+        try:
+            r=subprocess.run([str(x) for x in cmd],cwd=ROOT,env=env,capture_output=True,timeout=90,check=False)
+        except subprocess.TimeoutExpired as error:
+            stdout_bytes=error.stdout if isinstance(error.stdout,bytes) else b''
+            stderr_bytes=error.stderr if isinstance(error.stderr,bytes) else b''
+            (logs/(label+'.stdout')).write_bytes(stdout_bytes);(logs/(label+'.stderr')).write_bytes(stderr_bytes)
+            commands.append({'name':label,'exit_code':None,'timed_out':True,
+                             'stdout_sha256':sha(stdout_bytes),'stderr_sha256':sha(stderr_bytes)})
+            raise RuntimeError('timeout for '+label) from error
         (logs/(label+'.stdout')).write_bytes(r.stdout);(logs/(label+'.stderr')).write_bytes(r.stderr)
         if (r.returncode==0)!=success:raise RuntimeError('unexpected exit for '+label)
         commands.append({'name':label,'exit_code':r.returncode,'stdout_sha256':sha(r.stdout),'stderr_sha256':sha(r.stderr)})
         return r
     env=os.environ.copy()
     dirs=[str(a.core.resolve().parent),str(a.jni.resolve().parent),str(a.consumer_jni.resolve().parent)]
-    env['PATH']=os.pathsep.join(dirs+[env.get('PATH','')])
-    if os.name!='nt':env['LD_LIBRARY_PATH']=os.pathsep.join(dirs+[env.get('LD_LIBRARY_PATH','')])
+    _prepend_env(env,'PATH',dirs)
+    if os.name!='nt':_prepend_env(env,'LD_LIBRARY_PATH',dirs)
     run('compile-current-adapter',[a.javac,'--release','8','-d',compiled,source,managed_source],env,True)
     klass='io/github/jichuo1/meguviz/memory/android/NativeMemoryLease.class'
     managed_klass='io/github/jichuo1/meguviz/memory/android/ManagedMemoryDomain.class'
@@ -78,21 +122,24 @@ def main():
         prefix='io/github/jichuo1/meguviz/memory/android/'
         relevant=[n for n in jar.namelist() if n.startswith(prefix) and n.endswith('.class') and
                   (n[len(prefix):].startswith('NativeMemoryLease') or n[len(prefix):].startswith('ManagedMemoryDomain'))]
-        if len(relevant)!=len(set(relevant)) or {n[len(prefix):]:jar.read(n) for n in relevant}!=expected:
+        if len(relevant)!=len(set(relevant)):
             raise RuntimeError('installed Java adapters differ from freshly compiled current sources')
-        class_sha=sha(jar.read(klass))
-        managed_class_sha=sha(jar.read(managed_klass))
-    if sha(source.read_bytes())!=source_before or sha(managed_source.read_bytes())!=managed_before:
+        jar_classes={n[len(prefix):]:read_zip_bounded(jar,n) for n in relevant}
+        if jar_classes!=expected:
+            raise RuntimeError('installed Java adapters differ from freshly compiled current sources')
+        class_sha=sha(jar_classes['NativeMemoryLease.class'])
+        managed_class_sha=sha(jar_classes['ManagedMemoryDomain.class'])
+    if sha_file(source)!=source_before or sha_file(managed_source)!=managed_before:
         raise RuntimeError('adapter source changed during compilation')
     consumer_source=ROOT/'consumers/java_image/java/io/github/jichuo1/meguviz/memory/image/JavaImage.java'
-    consumer_before=sha(consumer_source.read_bytes())
+    consumer_before=sha_file(consumer_source)
     compiled_consumer=out/'compiled-consumer';compiled_consumer.mkdir()
     run('compile-current-consumer',[a.javac,'--release','8','-classpath',a.adapter_jar,
         '-d',compiled_consumer,consumer_source],env,True)
     class_dir=Path('io/github/jichuo1/meguviz/memory/image')
     fresh={p.name:p.read_bytes() for p in (compiled_consumer/class_dir).glob('JavaImage*.class')}
     actual={p.name:p.read_bytes() for p in (a.classes/class_dir).glob('JavaImage*.class')}
-    if not fresh or fresh!=actual or sha(consumer_source.read_bytes())!=consumer_before:
+    if not fresh or fresh!=actual or sha_file(consumer_source)!=consumer_before:
         raise RuntimeError('consumer classes differ from freshly compiled current source')
     java=[a.java,'-Djava.library.path='+os.pathsep.join(dirs),'-cp',
           str(a.classes.resolve())+os.pathsep+str(a.adapter_jar.resolve()),
@@ -107,8 +154,8 @@ def main():
     if retry_run.stdout.strip()!=b'PASS_PRESSURE_RETRY_ADMISSION_ONLY':
         raise RuntimeError('pressure retry admission contract mismatch')
     identity=['--attest-core',a.core.resolve(),'--attest-jni',a.jni.resolve(),'--attest-jar',a.adapter_jar.resolve()]
-    expected_hashes={'core_sha256':sha(a.core.read_bytes()),'jni_sha256':sha(a.jni.read_bytes()),
-                     'java_jar_sha256':sha(a.adapter_jar.read_bytes()),'java_class_sha256':class_sha,
+    expected_hashes={'core_sha256':sha_file(a.core),'jni_sha256':sha_file(a.jni),
+                     'java_jar_sha256':sha_file(a.adapter_jar),'java_class_sha256':class_sha,
                      'managed_class_sha256':managed_class_sha}
     cases=[]
     pressure_cases=[]
@@ -127,7 +174,7 @@ def main():
             target=out/('result-%d-%s.pgm'%(index,mode));cmd=java+[source_file,target]+identity
             if mode=='system':cmd+=['--system']
             result=run('java-%d-%s'%(index,mode),cmd,env,True)
-            report=json.loads(result.stdout.decode('utf-8'))
+            report=strict_json(result.stdout.decode('utf-8'))
             if target.read_bytes()!=expected or report.get('success') is not True or report.get('mode')!=mode:
                 raise RuntimeError('Java image result differs from reference/oracle')
             expected_counts={'pixels':w*h,'native_final_backing_bytes':0,'managed_cleanup':'CLOSED_AND_FORGOTTEN',
@@ -146,7 +193,7 @@ def main():
             pressure_cmd=java+[source_file,target]+identity+['--live-domain-pressure']
             if mode=='system':pressure_cmd+=['--system']
             pressure_result=run('java-pressure-%d-%s'%(index,mode),pressure_cmd,env,True)
-            pressure_report=json.loads(pressure_result.stdout.decode('utf-8'))
+            pressure_report=strict_json(pressure_result.stdout.decode('utf-8'))
             if target.read_bytes()!=expected or pressure_report.get('success') is not True or pressure_report.get('mode')!=mode:
                 raise RuntimeError('live pressure image differs from the independent oracle')
             if any(pressure_report.get(k)!=v for k,v in expected_counts.items()) or \
@@ -198,7 +245,7 @@ def main():
         'io.github.jichuo1.meguviz.memory.image.JavaImage']
     plain_output=out/'plain-without-sidecar.pgm'
     plain=run('plain-without-sidecar',plain_java+[good,plain_output],plain_env,True)
-    plain_report=json.loads(plain.stdout.decode('utf-8'))
+    plain_report=strict_json(plain.stdout.decode('utf-8'))
     if plain_output.read_bytes()!=(out/'reference-0.pgm').read_bytes() or \
             plain_report.get('identity_scope')!='NOT_CHECKED' or plain_report.get('identity_probe_loaded') is not False or \
             plain_report.get('managed_cleanup')!='CLOSED_AND_FORGOTTEN':
@@ -228,8 +275,8 @@ def main():
     r=run('reject-missing-option',java+[good,target,'--budget'],env,False)
     if target.exists() or b'IllegalArgumentException' not in r.stderr or b'managed_cleanup=NO_DOMAIN_ATTEMPTED' not in r.stderr:
         raise RuntimeError('missing option did not fail safely')
-    if sha(source.read_bytes())!=source_before or sha(managed_source.read_bytes())!=managed_before or sha(consumer_source.read_bytes())!=consumer_before or any(
-            sha((ROOT/path).read_bytes())!=source_hashes[name] for name,path in source_paths.items()):
+    if sha_file(source)!=source_before or sha_file(managed_source)!=managed_before or sha_file(consumer_source)!=consumer_before or any(
+            sha_file(ROOT/path)!=source_hashes[name] for name,path in source_paths.items()):
         raise RuntimeError('source changed during host checks')
     receipt={'state':'PASS_HOST_FUNCTIONAL_DEVELOPMENT','scope':'INSTALLED_SHARED_CORE_AND_HOST_JNI_NO_ANDROID_NO_PERFORMANCE',
              'cases':cases,'pressure_cases':pressure_cases,'pressure_retry_contract':'PASS_JVM_ADMISSION_ONLY',
@@ -237,16 +284,16 @@ def main():
                  'existing_output_preserved','wrong_loaded_jar','wrong_loaded_core','missing_option'],
              'identities':expected_hashes,'adapter_java_source_sha256':source_before,'managed_java_source_sha256':managed_before,
              'consumer_source_sha256':consumer_before,
-             'native_source_sha256':sha((ROOT/'consumers/java_image/native/image_jni.cpp').read_bytes()),
-             'consumer_native_sha256':sha(a.consumer_jni.read_bytes()),'reference_source_sha256':sha((ROOT/'consumers/image/main.cpp').read_bytes()),
-             'reference_binary_sha256':sha(a.reference.read_bytes()),'observed_source_sha256':source_hashes,'commands':commands,
+             'native_source_sha256':sha_file(ROOT/'consumers/java_image/native/image_jni.cpp'),
+             'consumer_native_sha256':sha_file(a.consumer_jni),'reference_source_sha256':sha_file(ROOT/'consumers/image/main.cpp'),
+             'reference_binary_sha256':sha_file(a.reference),'observed_source_sha256':source_hashes,'commands':commands,
              'limitations':['Current loaded module paths are compared by the OS and current file bytes are hashed; this is not a hash of mapped memory.',
                 'The host JNI library is separately built from adapter source and is not the Android AAR JNI binary.',
                 'Source and executable hashes identify the observed inputs; hashes alone do not prove the native build provenance.',
                 'Java arrays and JNI staging are extra copies; no runtime, memory, energy or BIL benefit is claimed.',
                 'An I/O failure after a new output file is created may leave a partial file; existing files are never overwritten.',
                 'No Android/ART/device or performance qualification is implied.']}
-    (out/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n',encoding='utf-8')
+    (out/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n',encoding='utf-8',newline='\n')
     print(json.dumps({'state':receipt['state'],'functional_cases':len(cases),'negative_cases':len(failures)+4}))
 
 

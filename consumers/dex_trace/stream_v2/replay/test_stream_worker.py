@@ -12,10 +12,10 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import secrets
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import tracemalloc
 import unittest
@@ -27,8 +27,10 @@ import stream_worker as worker
 
 class StreamContracts(unittest.TestCase):
     def setUp(self):
-        self.root = wire.safe.build_root() / ('stream-v2-worker-contract-' + secrets.token_hex(12))
-        self.root.mkdir()
+        (wire.safe.ROOT / 'build').mkdir(exist_ok=True)
+        self.temp = tempfile.TemporaryDirectory(prefix='stream-v2-worker-contract-', dir=wire.safe.build_root())
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
         self.payload = b'dex\nABCDEFGH'
         self.input = self.root / 'input.dex'
         self.input.write_bytes(self.payload)

@@ -11,9 +11,9 @@
 import hashlib
 import os
 from pathlib import Path
-import secrets
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -22,9 +22,11 @@ import collector
 
 class CollectorContracts(unittest.TestCase):
     def setUp(self):
+        (collector.paths.ROOT / 'build').mkdir(exist_ok=True)
         root = collector.paths.build_root()
-        self.directory = root / ('stream-v2-collector-' + secrets.token_hex(12))
-        self.directory.mkdir()
+        self.temp = tempfile.TemporaryDirectory(prefix='stream-v2-collector-', dir=root)
+        self.addCleanup(self.temp.cleanup)
+        self.directory = Path(self.temp.name)
         self.target = self.directory / 'spool.bin'
         self.env = {'PATH': os.defpath}
         for key in ('SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP'):

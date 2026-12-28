@@ -25,6 +25,11 @@ add_library(mgmem_pressure_jni SHARED "${ROOT}/src/mgmem.cpp"
 target_compile_features(mgmem_pressure_jni PRIVATE cxx_std_17)
 target_include_directories(mgmem_pressure_jni PRIVATE "${ROOT}/include" ${JNI_INCLUDE_DIRS})
 target_link_libraries(mgmem_pressure_jni PRIVATE Threads::Threads)
+if(MSVC)
+  target_compile_options(mgmem_pressure_jni PRIVATE /W4 /permissive- /utf-8)
+else()
+  target_compile_options(mgmem_pressure_jni PRIVATE -Wall -Wextra -Wpedantic)
+endif()
 set(JAVA_CLASSES "${CMAKE_CURRENT_BINARY_DIR}/classes")
 add_custom_command(OUTPUT "${JAVA_CLASSES}/io/github/jichuo1/meguviz/memory/android/NativeMemoryLeaseJvmTest.class"
   COMMAND ${CMAKE_COMMAND} -E make_directory "${JAVA_CLASSES}"

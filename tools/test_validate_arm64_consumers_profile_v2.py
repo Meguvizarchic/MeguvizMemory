@@ -12,6 +12,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -34,6 +35,7 @@ ACTIVITY = ("ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)\n"
 
 class ProfileRunnerTests(unittest.TestCase):
     def setUp(self):
+        (ROOT / "build").mkdir(exist_ok=True)
         self.temp = tempfile.TemporaryDirectory(dir=ROOT / "build", prefix="profile-runner-fake-")
         self.addCleanup(self.temp.cleanup)
         self.directory = Path(self.temp.name)
@@ -49,14 +51,16 @@ class ProfileRunnerTests(unittest.TestCase):
         args = SimpleNamespace(adb=Path(sys.executable), serial=self.serial, admission=self.admission,
             dex_input=self.directory / "input.dex", overall_timeout=600, task_timeout=30, cpu=2,
             input_profile=self.directory / "private-profile.json", input_profile_sha256="a" * 64)
-        return runner_module.ConsumerRunner(args, output)
+        instance = runner_module.ConsumerRunner(args, output)
+        self.addCleanup(shutil.rmtree, instance.cache, True)
+        return instance
 
     def selected_profile(self):
         return {"profile_id": "b" * 32, "snapshot": {"roles": [],
                 "toolchain_entries": {"fake": {"bytes": 1, "sha256": "c" * 64}}}}
 
     def test_status_and_reference_contract_replays_and_rejects_matching_wrong_values(self):
-        rows = json.loads((ROOT / "artifacts/research-20261030/dex/functional_receipt.json").read_text())["runs"]
+        rows = json.loads((ROOT / "artifacts/research-20261030/dex/functional_receipt.json").read_text(encoding="utf-8"))["runs"]
         self.assertEqual(len(rows), 32)
         for row in rows:
             native, case, variant = row["native"], row["case"], row["variant"]
@@ -258,6 +262,7 @@ class ProfileRunnerTests(unittest.TestCase):
         runner2_dir.mkdir()
         args = runner.args
         runner2 = runner_module.ConsumerRunner(args, runner2_dir)
+        self.addCleanup(shutil.rmtree, runner2.cache, True)
         with patch.object(runner_module.input_profile, "validate", return_value=self.selected_profile()):
             runner2.profile_checkpoint()
             (runner2.root_output / "private_runtime_tools.json").write_text("{}", encoding="utf-8")
@@ -393,7 +398,7 @@ class ProfileRunnerTests(unittest.TestCase):
             self.assertEqual(adb.call_count, 1)
 
     def test_image_replay_rejects_boolean_counter_and_1080_cases_share_input(self):
-        rows = json.loads((ROOT / "artifacts/research-20261030/image/image_oracle_receipt.json").read_text())["commands"]
+        rows = json.loads((ROOT / "artifacts/research-20261030/image/image_oracle_receipt.json").read_text(encoding="utf-8"))["commands"]
         for row in rows:
             native = row["result"]
             spec = {"provider": row["provider"], "layout": row["layout"], "frames": row["frames"],

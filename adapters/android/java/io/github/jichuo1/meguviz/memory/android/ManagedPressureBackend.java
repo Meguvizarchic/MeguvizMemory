@@ -59,7 +59,8 @@ public final class ManagedPressureBackend implements MemoryPressureAdapter.Backe
      * native resources and callers may retry after cleanup progresses. */
     @Override public boolean awaitClosed(long timeoutMillis) {
         if (timeoutMillis < 0 || timeoutMillis > 60_000) throw new IllegalArgumentException("bounded timeout required");
-        if (timeoutMillis > 0 && Looper.myLooper() == Looper.getMainLooper())
+        Looper mainLooper = Looper.getMainLooper();
+        if (timeoutMillis > 0 && mainLooper != null && Looper.myLooper() == mainLooper)
             throw new IllegalStateException("positive close waits require a worker thread");
         final long deadline = System.nanoTime() + timeoutMillis * 1_000_000L;
         do {

@@ -12,6 +12,8 @@ import hashlib
 import json
 from pathlib import Path
 import secrets
+import shutil
+import tempfile
 import zipfile
 from types import SimpleNamespace
 from unittest import mock
@@ -381,15 +383,20 @@ def local_artifacts(work):
         args.output = None
         with mock.patch.object(runner, 'BASE', folder/'legacy'):
             private_plan = runner.freeze(args)
-        assert private_plan.is_relative_to((runner.ROOT/'build').resolve()) and private_plan.is_file()
-        private_bytes = private_plan.read_bytes()
-        runner.validate_plan(runner.unique_json(private_bytes.decode()),args)
-        args.output = private_plan
-        with mock.patch.object(runner, 'BASE', folder/'legacy'):
-            try: runner.freeze(args)
-            except runner.Blocked as error: assert str(error) == 'fresh_scoped_plan_required'
-            else: raise AssertionError('existing private plan overwritten')
-        assert private_plan.read_bytes() == private_bytes
+        try:
+            assert private_plan.is_relative_to((runner.ROOT/'build').resolve()) and private_plan.is_file()
+            private_bytes = private_plan.read_bytes()
+            runner.validate_plan(runner.unique_json(private_bytes.decode()),args)
+            args.output = private_plan
+            with mock.patch.object(runner, 'BASE', folder/'legacy'):
+                try: runner.freeze(args)
+                except runner.Blocked as error: assert str(error) == 'fresh_scoped_plan_required'
+                else: raise AssertionError('existing private plan overwritten')
+            assert private_plan.read_bytes() == private_bytes
+        finally:
+            shutil.rmtree(private_plan.parent, ignore_errors=True)
+            try: private_plan.parent.parent.rmdir()
+            except OSError: pass
         args.output = folder/'fresh-private'/'plan.json'
         with mock.patch.object(runner, 'BASE', folder/'legacy'):
             explicit = runner.freeze(args)
@@ -464,17 +471,19 @@ def local_artifacts(work):
 
 
 def main():
-    work = runner.ROOT / 'build' / ('managed-runner-offline-' + secrets.token_hex(8))
-    work.mkdir(parents=True, exist_ok=False)
-    parsers(); user_package_states(); feature_scope(); atomic(work); local_artifacts(work); synthetic_run(work); synthetic_run(work, frozen=True); synthetic_run(work, timeout=True)
-    synthetic_run(work, fail=True); synthetic_run(work, late_exit=True)
-    synthetic_run(work, frozen=True, other_busy=True); synthetic_run(work, install_timeout=True)
-    synthetic_run(work, other_user=True); synthetic_run(work, postflight_bad=True); synthetic_run(work, gate_block=True)
-    synthetic_run(work, existing='same', other_user=True); synthetic_run(work, existing='different')
-    synthetic_run(work, existing='different', bad_signer=True)
-    synthetic_run(work, existing='different', other_user=True, other_state='empty')
-    synthetic_run(work, existing='different', other_user=True, other_state='retained')
-    synthetic_run(work, existing='different', other_user=True, other_state='unknown')
+    build_dir = runner.ROOT / 'build'
+    build_dir.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='managed-runner-offline-', dir=build_dir) as temp_dir:
+        work = Path(temp_dir)
+        parsers(); user_package_states(); feature_scope(); atomic(work); local_artifacts(work); synthetic_run(work); synthetic_run(work, frozen=True); synthetic_run(work, timeout=True)
+        synthetic_run(work, fail=True); synthetic_run(work, late_exit=True)
+        synthetic_run(work, frozen=True, other_busy=True); synthetic_run(work, install_timeout=True)
+        synthetic_run(work, other_user=True); synthetic_run(work, postflight_bad=True); synthetic_run(work, gate_block=True)
+        synthetic_run(work, existing='same', other_user=True); synthetic_run(work, existing='different')
+        synthetic_run(work, existing='different', bad_signer=True)
+        synthetic_run(work, existing='different', other_user=True, other_state='empty')
+        synthetic_run(work, existing='different', other_user=True, other_state='retained')
+        synthetic_run(work, existing='different', other_user=True, other_state='unknown')
     print(json.dumps({'state':'PASS_OFFLINE_SYNTHETIC_NO_DEVICE',
         'coverage':['report', 'copy_arena_scope_and_markers', 'copy_arena_plan_and_dispatch', 'known_only_empty_other_user', 'retained_or_unknown_other_user_blocked', 'admission', 'atomic_receipt', 'private_plan_default_and_no_overwrite', 'shared_source_drift', 'artifact_identity', 'frozen_plan_hash', 'success', 'fail', 'freeze', 'timeout',
                     'late_exit', 'cross_user', 'install_unknown', 'postflight_drift', 'busy_before_install', 'same_signer_and_other_user_identity', 'no_remote_force_stop']}))

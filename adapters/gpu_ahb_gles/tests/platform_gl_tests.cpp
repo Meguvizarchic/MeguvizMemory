@@ -23,7 +23,7 @@
 static EGLDisplay display = reinterpret_cast<EGLDisplay>(1);
 static EGLContext context = reinterpret_cast<EGLContext>(2);
 static EGLImageKHR image = reinterpret_cast<EGLImageKHR>(3);
-static EGLSyncKHR sync = reinterpret_cast<EGLSyncKHR>(4);
+static EGLSyncKHR fence_sync = reinterpret_cast<EGLSyncKHR>(4);
 static EGLint egl_error = EGL_SUCCESS;
 static thread_local uint64_t fake_thread_token = 1;
 extern "C" uint64_t mgmem_ahb_test_thread_token() noexcept { return fake_thread_token; }
@@ -123,11 +123,11 @@ static void target_image(GLenum target, GLeglImageOES value) {
     if (mode == Mode::context_after_target) wrong_context = true;
 }
 static EGLSyncKHR create_sync(EGLDisplay d, EGLenum kind, const EGLint *attrs) {
-    CHECK(d == display && kind == EGL_SYNC_NATIVE_FENCE_ANDROID && !attrs); events += 'F'; return sync;
+    CHECK(d == display && kind == EGL_SYNC_NATIVE_FENCE_ANDROID && !attrs); events += 'F'; return fence_sync;
 }
-static EGLBoolean destroy_sync(EGLDisplay d, EGLSyncKHR s) { CHECK(d == display && s == sync); events += 'f'; return EGL_TRUE; }
+static EGLBoolean destroy_sync(EGLDisplay d, EGLSyncKHR s) { CHECK(d == display && s == fence_sync); events += 'f'; return EGL_TRUE; }
 static EGLint dup_fence(EGLDisplay d, EGLSyncKHR s) {
-    CHECK(d == display && s == sync); events += 'P';
+    CHECK(d == display && s == fence_sync); events += 'P';
     if (mode == Mode::dup_error) egl_error = EGL_BAD_ALLOC;
     return 20;
 }
@@ -237,27 +237,27 @@ int main(int argc, char **argv) {
         mode = Mode::context_after_target;
         CHECK(mgmem_upload_platform_write(p, view(data), 16, &detail) == MGMEM_PROVIDER_ERROR);
         CHECK(events.find('T') != std::string::npos && events.find('U') == std::string::npos && events.find('r') == std::string::npos);
-        std::puts("PASS context switch stops before upload and restoration"); return 0;
+        std::puts("PASS context switch stops before upload and restoration"); std::fflush(stdout); std::_Exit(0);
     }
     if (!std::strcmp(argv[1], "setup")) {
         mode = Mode::setup_oom;
         CHECK(mgmem_upload_platform_write(p, view(data), 16, &detail) == MGMEM_PROVIDER_ERROR);
         CHECK(detail == GL_OUT_OF_MEMORY && pixel_store_calls == 0);
         CHECK(events.find('T') == std::string::npos && events.find('U') == std::string::npos);
-        std::puts("PASS fatal setup error stops subsequent state mutations"); return 0;
+        std::puts("PASS fatal setup error stops subsequent state mutations"); std::fflush(stdout); std::_Exit(0);
     }
     if (!std::strcmp(argv[1], "oom") || !std::strcmp(argv[1], "lost")) {
         mode = !std::strcmp(argv[1], "oom") ? Mode::oom_after_error : Mode::lost_after_error;
         CHECK(mgmem_upload_platform_write(p, view(data), 16, &detail) == MGMEM_PROVIDER_ERROR);
         CHECK(detail == (mode == Mode::oom_after_error ? GL_OUT_OF_MEMORY : GL_CONTEXT_LOST));
         CHECK(events.find('U') != std::string::npos && events.find('r') == std::string::npos);
-        std::puts("PASS fatal GL error never attempts restoration"); return 0;
+        std::puts("PASS fatal GL error never attempts restoration"); std::fflush(stdout); std::_Exit(0);
     }
     if (!std::strcmp(argv[1], "restore")) {
         mode = Mode::restore_error;
         CHECK(mgmem_upload_platform_write(p, view(data), 16, &detail) == MGMEM_PROVIDER_ERROR);
         CHECK(events.find('U') != std::string::npos && events.find('r') != std::string::npos);
-        std::puts("PASS restoration failure is reported"); return 0;
+        std::puts("PASS restoration failure is reported"); std::fflush(stdout); std::_Exit(0);
     }
     CHECK(mgmem_upload_platform_write(p, view(data), 16, &detail) == MGMEM_OK);
     CHECK(events == "NIGbTUr" && !std::memcmp(pixels, data, 64)); initial_state();
@@ -266,7 +266,7 @@ int main(int argc, char **argv) {
         mode = Mode::dup_error;
         CHECK(mgmem_upload_platform_fence(p, &fd, &detail) == MGMEM_PROVIDER_ERROR);
         CHECK(fd == 20 && events == "NIGbTUrFLP");
-        std::puts("PASS fence FD survives later EGL error"); return 0;
+        std::puts("PASS fence FD survives later EGL error"); std::fflush(stdout); std::_Exit(0);
     }
     CHECK(mgmem_upload_platform_fence(p, &fd, &detail) == MGMEM_OK && fd == 20);
     CHECK(events == "NIGbTUrFLP");
@@ -280,7 +280,7 @@ int main(int argc, char **argv) {
     if (!std::strcmp(argv[1], "delete")) {
         mode = Mode::delete_error;
         CHECK(mgmem_upload_platform_cleanup(p, &detail) == MGMEM_PROVIDER_ERROR && events == "NIGbTUrFLPd");
-        std::puts("PASS uncertain partial cleanup is reported"); return 0;
+        std::puts("PASS uncertain partial cleanup is reported"); std::fflush(stdout); std::_Exit(0);
     }
     CHECK(!std::strcmp(argv[1], "success"));
     CHECK(mgmem_upload_platform_cleanup(p, &detail) == MGMEM_OK && events == "NIGbTUrFLPdif");

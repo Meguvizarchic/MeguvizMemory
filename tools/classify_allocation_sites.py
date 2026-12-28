@@ -82,6 +82,11 @@ def validate_site(site) -> dict:
         if "min" in size and "max" in size and size["min"] > size["max"]:
             raise InventoryError(f"site {site_id!r}: size_bytes.min exceeds max")
         typical = size.get("typical")
+        if typical is not None:
+            if "min" in size and typical < size["min"]:
+                raise InventoryError(f"site {site_id!r}: size_bytes.typical is below min")
+            if "max" in size and typical > size["max"]:
+                raise InventoryError(f"site {site_id!r}: size_bytes.typical exceeds max")
     alignment = site.get("alignment")
     if alignment is not None and not (
             _is_int(alignment) and alignment > 0 and alignment & (alignment - 1) == 0):
@@ -233,14 +238,15 @@ def main(argv=None) -> int:
     try:
         payload = json.loads(args.inventory.read_text(encoding="utf-8-sig"))
         report = classify_inventory(payload)
-    except (OSError, json.JSONDecodeError, InventoryError) as failure:
+        text = json.dumps(report, indent=2, ensure_ascii=False) + "\n"
+        if args.output:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_text(text, encoding="utf-8", newline="\n")
+        else:
+            print(text, end="")
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, InventoryError) as failure:
         print(f"classify_allocation_sites: {failure}", file=sys.stderr)
         return 1
-    text = json.dumps(report, indent=2, ensure_ascii=False) + "\n"
-    if args.output:
-        args.output.write_text(text, encoding="utf-8")
-    else:
-        print(text, end="")
     return 0
 
 

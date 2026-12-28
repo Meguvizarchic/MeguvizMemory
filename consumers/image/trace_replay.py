@@ -17,6 +17,7 @@ from __future__ import annotations
 import ctypes
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import time
@@ -238,7 +239,12 @@ class Snapshot(ctypes.Structure):
 
 
 def load_core(path):
-    core = ctypes.CDLL(str(Path(path).resolve(strict=True)))
+    resolved = Path(path).resolve(strict=True)
+    if hasattr(os, 'add_dll_directory'):
+        with os.add_dll_directory(str(resolved.parent)):
+            core = ctypes.CDLL(str(resolved))
+    else:
+        core = ctypes.CDLL(str(resolved))
     domain = ctypes.c_void_p
     ptr = ctypes.POINTER
     types = {
@@ -403,7 +409,7 @@ class ReplayWorkspace:
             d, self.domain = self.domain, ctypes.c_void_p()
             self.checked(self.call('mgmem_domain_destroy_v1', d)); self.destroyed = True
             return 'CORE_CLOSED_ZERO_AND_DESTROYED'
-        except Exception:
+        except BaseException:
             self.uncertain = True
             return 'UNKNOWN_QUARANTINED'
 
@@ -445,7 +451,8 @@ class HashingReader:
 
 def replay(receipt_path, trace_path, input_path, core_path, deadline=None):
     receipt_path, trace_path, input_path = map(Path, (receipt_path, trace_path, input_path))
-    require(receipt_path.is_file() and receipt_path.stat().st_size <= 16384, 'capture_receipt_missing')
+    require(not receipt_path.is_symlink() and receipt_path.is_file() and receipt_path.stat().st_size <= 16384,
+            'capture_receipt_missing')
     with receipt_path.open('rb') as stream:
         receipt_bytes = stream.read(16385)
         require(len(receipt_bytes) <= 16384 and stream.read(1) == b'', 'capture_receipt_missing')
@@ -461,7 +468,8 @@ def replay(receipt_path, trace_path, input_path, core_path, deadline=None):
     for name in ('trace_sha256', 'input_sha256', 'rgb_sha256', 'output_sha256'):
         require(isinstance(receipt.get(name), str) and re.fullmatch(r'[0-9a-f]{64}', receipt[name]) is not None,
                 'capture_hash_invalid')
-    require(trace_path.is_file() and trace_path.stat().st_size <= MAX_TRACE, 'trace_file_limit')
+    require(not trace_path.is_symlink() and trace_path.is_file() and trace_path.stat().st_size <= MAX_TRACE, 'trace_file_limit')
+    require(not input_path.is_symlink() and input_path.is_file(), 'input_file_limit')
     receipt_provider = receipt.get('provider')
     require(receipt_provider in ('direct', 'system', 'arena'), 'capture_provider_invalid')
     before_trace, before_input = file_hash(trace_path, MAX_TRACE, deadline), file_hash(input_path, MAX_INPUT, deadline)
@@ -543,6 +551,8 @@ def replay(receipt_path, trace_path, input_path, core_path, deadline=None):
                 'source_scope': 'INSTRUMENTED_SOURCE_SEMANTIC_OPERATIONS_ONLY',
                 'replay_threads': 'SINGLE_THREAD_LOGICAL_ACTOR_ORDER_ONLY',
                 'device': 'NOT_RUN', 'performance': 'NOT_MEASURED', 'tlb_mechanism': 'NOT_ESTABLISHED'}
-    except Exception as error:
+    except BaseException as error:
         cleanup = workspace.cleanup() if workspace is not None else 'NOT_STARTED'
-        raise ReplayFailure(error, cleanup) from error
+        if isinstance(error, Exception):
+            raise ReplayFailure(error, cleanup) from error
+        raise

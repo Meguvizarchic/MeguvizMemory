@@ -1,6 +1,6 @@
 # 独立 DEX 外部输入导入
 
-本模块使用安装后的 Memory 0.2.0 / ABI 1.1 和既有冻结 DexMeguviz 源码。新目标为 `mgmem_dex_import_consumer`，不修改原 `paired.cpp` / `paired_v2.cpp`、原协议或历史采样。它不是 BIL 的 DexKit/Hook 路径，也没有向 BIL 添加依赖。
+本模块最初基于 2026-10-30 安装的 Memory `0.2.0` / ABI `1.1` 交付快照与既有冻结 DexMeguviz 源码验证（当前仓库版本已演进至 `1.2.2`，仍保持 ABI `1.1` 向后兼容；下文保留历史实测收据与口径）。新目标为 `mgmem_dex_import_consumer`，不修改原 `paired.cpp` / `paired_v2.cpp`、原协议或历史采样。它不是 BIL 的 DexKit/Hook 路径，也没有向 BIL 添加依赖。
 
 ## 输入与所有权
 
@@ -55,7 +55,7 @@ Memory 导入在此提供集中预算、READ lease、跨关闭寿命和可观测
 ## 复跑
 
 ```powershell
-tools/host-build.cmd -S consumers/dex -B build/continuation-20261030/dex-host -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=安装后的0.2目录 -DDEXMEGUVIZ_SOURCE_DIR=冻结SDK目录
+tools/host-build.cmd -S consumers/dex -B build/continuation-20261030/dex-host -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=<已安装的Memory目录> -DDEXMEGUVIZ_SOURCE_DIR=<冻结SDK目录>
 tools/host-build.cmd --build build/continuation-20261030/dex-host --target mgmem_dex_import_consumer --parallel 2
 python tools/verify_dex_import.py --input 本地真实classes.dex
 ```

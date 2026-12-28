@@ -35,27 +35,62 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def digest_file(path):
+    h = hashlib.sha256()
+    with Path(path).open('rb') as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def read_limited_file(path, limit):
+    with Path(path).open('rb') as stream:
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError('classes.jar exceeds the sample verifier limit')
+    return data
+
+
+def _valid_abi(segment):
+    return (bool(segment) and segment not in ('.', '..') and '\\' not in segment
+            and all(ch.isascii() and (ch.isalnum() or ch in '-_') for ch in segment))
+
+
 def extract_classpath(aar):
     with zipfile.ZipFile(aar) as archive:
         names = archive.namelist()
         if names.count('classes.jar') != 1:
             raise ValueError('AAR must have exactly one classes.jar')
         info = archive.getinfo('classes.jar')
-        if info.file_size > MAX_CLASSES_BYTES:
+        if info.is_dir() or info.file_size > MAX_CLASSES_BYTES:
             raise ValueError('classes.jar exceeds the sample verifier limit')
-        core = {name.split('/')[1] for name in names
-                if name.startswith('jni/') and name.endswith('/libmgmem.so') and len(name.split('/')) == 3}
-        jni = {name.split('/')[1] for name in names
-               if name.startswith('jni/') and name.endswith('/libmgmem_pressure_jni.so') and len(name.split('/')) == 3}
-        advertised = {name.split('/')[1] for name in names
-                      if name.startswith('jni/') and name.endswith('.so') and len(name.split('/')) == 3}
-        if not core or '' in core or core != jni or core != advertised:
+        core, jni, advertised = set(), set(), set()
+        for name in names:
+            if not name.startswith('jni/'):
+                continue
+            parts = name.split('/')
+            if len(parts) == 3 and name.endswith('.so'):
+                abi = parts[1]
+                if not _valid_abi(abi):
+                    raise ValueError('AAR contains invalid JNI ABI segment')
+                advertised.add(abi)
+                if parts[2] == 'libmgmem.so':
+                    core.add(abi)
+                elif parts[2] == 'libmgmem_pressure_jni.so':
+                    jni.add(abi)
+        if not core or core != jni or core != advertised:
             raise ValueError('AAR must contain both Memory core and JNI for every advertised ABI')
         native_names = ['jni/' + abi + '/' + library for abi in core
                         for library in ('libmgmem.so', 'libmgmem_pressure_jni.so')]
-        if any(names.count(name) != 1 or archive.getinfo(name).file_size == 0 for name in native_names):
-            raise ValueError('AAR native libraries must be unique and nonempty')
-        return archive.read(info), sorted(core)
+        for name in native_names:
+            ninfo = archive.getinfo(name)
+            if names.count(name) != 1 or ninfo.is_dir() or ninfo.file_size == 0:
+                raise ValueError('AAR native libraries must be unique and nonempty')
+        with archive.open(info, 'r') as stream:
+            classes = stream.read(MAX_CLASSES_BYTES + 1)
+        if len(classes) > MAX_CLASSES_BYTES:
+            raise ValueError('classes.jar exceeds the sample verifier limit')
+        return classes, sorted(core)
 
 
 def verify_classes(classes):
@@ -89,17 +124,17 @@ def main():
     out.mkdir(parents=True, exist_ok=False)
     receipt = {'scope': 'ANDROID_JAVA_COMPILE_ONLY_NO_RUNTIME', 'status': 'FAIL',
                'input_kind': 'AAR' if args.aar else 'DEVELOPMENT_CLASSES_JAR',
-               'input_sha256': digest(selected.read_bytes()),
-               'android_jar_sha256': digest(args.android_jar.read_bytes()),
-               'sample_source_sha256': digest(SOURCE.read_bytes()),
-               'verifier_sha256': digest(Path(__file__).read_bytes()),
                'android_runtime': 'NOT_RUN', 'device': 'NOT_RUN', 'performance': 'NOT_MEASURED'}
     try:
+        receipt['input_sha256'] = digest_file(selected)
+        receipt['android_jar_sha256'] = digest_file(args.android_jar)
+        receipt['sample_source_sha256'] = digest_file(SOURCE)
+        receipt['verifier_sha256'] = digest_file(Path(__file__))
         if args.aar:
             classes, abis = extract_classpath(args.aar)
             receipt['aar_abis_with_core_and_jni'] = abis
         else:
-            classes = args.classes_jar.read_bytes()
+            classes = read_limited_file(args.classes_jar, MAX_CLASSES_BYTES)
         verify_classes(classes)
         receipt['classes_jar_sha256'] = digest(classes)
         jar = out / 'classes.jar'
@@ -117,13 +152,14 @@ def main():
             output = compiled / 'io/github/jichuo1/meguviz/memory/sample/ManagedPressureSample.class'
             if not output.is_file():
                 raise ValueError('expected compiled sample class missing')
-            receipt['sample_class_sha256'] = digest(output.read_bytes())
+            receipt['sample_class_sha256'] = digest_file(output)
             receipt['status'] = 'PASS'
     except (OSError, ValueError, zipfile.BadZipFile, subprocess.TimeoutExpired) as error:
         # Keep diagnostic text local: it may contain paths from compiler errors.
-        (out / 'diagnostic.txt').write_text(str(error), encoding='utf-8')
+        (out / 'diagnostic.txt').write_text(str(error), encoding='utf-8', newline='\n')
         receipt['reason'] = 'INPUT_OR_COMPILE_ERROR_SEE_LOCAL_DIAGNOSTIC'
-    (out / 'receipt.json').write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    (out / 'receipt.json').write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + '\n',
+                                      encoding='utf-8', newline='\n')
     print(json.dumps({'status': receipt['status'], 'scope': receipt['scope'], 'input_kind': receipt['input_kind']}))
     return 0 if receipt['status'] == 'PASS' else 1
 

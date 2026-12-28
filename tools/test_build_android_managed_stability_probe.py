@@ -121,5 +121,8 @@ class StabilityBuilderTests(unittest.TestCase):
         probe.verify_shrink_usage(probe.WITNESS + '\r\n')
         with self.assertRaises(ValueError): probe.verify_shrink_usage('some.other.Class\n')
 
+    def test_expected_jni_count_matches_current_declarations(self):
+        self.assertEqual(probe.EXPECTED_JNI_COUNT, 39)
+
 
 if __name__ == '__main__': unittest.main()

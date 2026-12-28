@@ -59,6 +59,7 @@ public final class JavaImage {
         private long pressureSnapshots, ticketQueries, domainSnapshots, pressureBusyRejections;
         private long pressureSnapshotLongs, ticketResultLongs, domainSnapshotLongs;
         private long deferredBusyDelta, trimSuccessDelta, postReleaseBacking;
+        private boolean finalSnapshotVerified;
         static Session open(long bytes, long budget, boolean system, boolean livePressure) {
             Session result = new Session();
             cleanupObservation="UNKNOWN_CREATION";
@@ -260,13 +261,18 @@ public final class JavaImage {
                         state=domain.state();
                     }
                     if(state==ManagedMemoryDomain.CLOSED) {
-                        long[] finalSnapshot=domain.snapshot();
-                        if(finalSnapshot==null || finalSnapshot.length!=10 || finalSnapshot[0]!=ManagedMemoryDomain.CLOSED ||
-                            finalSnapshot[1]!=2 || finalSnapshot[3]!=0 || finalSnapshot[4]!=0 || finalSnapshot[6]!=0 ||
-                            finalSnapshot[7]!=0 || finalSnapshot[8]!=0 || finalSnapshot[9]!=0 || finalSnapshot[5]<0) {
-                            problem=merge(problem,new IllegalStateException("final domain accounting unavailable"));
-                        } else {
-                            peak=finalSnapshot[5];
+                        if(!finalSnapshotVerified) {
+                            long[] finalSnapshot=domain.snapshot();
+                            if(finalSnapshot==null || finalSnapshot.length!=10 || finalSnapshot[0]!=ManagedMemoryDomain.CLOSED ||
+                                finalSnapshot[1]!=2 || finalSnapshot[3]!=0 || finalSnapshot[4]!=0 || finalSnapshot[6]!=0 ||
+                                finalSnapshot[7]!=0 || finalSnapshot[8]!=0 || finalSnapshot[9]!=0 || finalSnapshot[5]<0) {
+                                problem=merge(problem,new IllegalStateException("final domain accounting unavailable"));
+                            } else {
+                                peak=finalSnapshot[5];
+                                finalSnapshotVerified=true;
+                            }
+                        }
+                        if(finalSnapshotVerified) {
                             try {domain.forgetClosed();cleanupObservation="CLOSED_AND_FORGOTTEN";domain=null;}
                             catch(RuntimeException | Error error) {problem=merge(problem,error);}
                         }

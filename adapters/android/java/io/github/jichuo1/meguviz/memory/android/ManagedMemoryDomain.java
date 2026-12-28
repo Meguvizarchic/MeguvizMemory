@@ -114,6 +114,7 @@ public final class ManagedMemoryDomain implements AutoCloseable {
 
     private void quarantineAfterUnknown(int status) {
         synchronized (this) {
+            if (forgotten || javaObservedClosed) return;
             if (!javaQuarantined) {
                 javaFailure = status > 0 ? status : -1;
                 recordJavaQuarantineSignal();
@@ -121,6 +122,14 @@ public final class ManagedMemoryDomain implements AutoCloseable {
             }
         }
         try { nativeQuarantine(token); } catch (Throwable ignored) { /* Java state remains quarantined */ }
+    }
+
+    private synchronized boolean isObservedClosedWithoutQuarantine() {
+        return javaObservedClosed && !javaQuarantined;
+    }
+
+    private synchronized boolean isForgottenWithoutQuarantine() {
+        return forgotten && !javaQuarantined;
     }
 
     private void enterJavaReport() {
@@ -566,11 +575,13 @@ public final class ManagedMemoryDomain implements AutoCloseable {
             return closeState == NativeMemoryLease.CLOSE_FAILED ? closeFailure : NativeMemoryLease.CLOSE_FAILURE_UNKNOWN;
         }
         public void read(long offset, byte[] destination, int arrayOffset, int count) {
-            if (closeState != NativeMemoryLease.CLOSE_OPEN) throw new IllegalStateException("lease closing or closed");
+            if (closeState != NativeMemoryLease.CLOSE_OPEN && !delegate.inDirectBufferCallback())
+                throw new IllegalStateException("lease closing or closed");
             delegate.read(offset, destination, arrayOffset, count);
         }
         public void write(long offset, byte[] source, int arrayOffset, int count) {
-            if (closeState != NativeMemoryLease.CLOSE_OPEN) throw new IllegalStateException("lease closing or closed");
+            if (closeState != NativeMemoryLease.CLOSE_OPEN && !delegate.inDirectBufferCallback())
+                throw new IllegalStateException("lease closing or closed");
             delegate.write(offset, source, arrayOffset, count);
         }
         /** Callback receiving a direct view of this lease; see {@link #withDirectBuffer}. */
@@ -591,14 +602,16 @@ public final class ManagedMemoryDomain implements AutoCloseable {
         public void withDirectBuffer(long offset, long length,
                                      DirectBufferAction action) throws Exception {
             if (action == null) throw new NullPointerException("action");
-            if (closeState != NativeMemoryLease.CLOSE_OPEN) throw new IllegalStateException("lease closing or closed");
+            if (closeState != NativeMemoryLease.CLOSE_OPEN && !delegate.inDirectBufferCallback())
+                throw new IllegalStateException("lease closing or closed");
             delegate.withDirectBuffer(offset, length, action);
         }
         /** Direct bounded transfer between existing leases; no Java array is needed. */
         public void copyTo(Lease destination, long sourceOffset, long destinationOffset, int count) {
             if (destination == null) throw new NullPointerException("destination");
-            if (closeState != NativeMemoryLease.CLOSE_OPEN ||
-                    destination.closeState != NativeMemoryLease.CLOSE_OPEN)
+            if ((closeState != NativeMemoryLease.CLOSE_OPEN && !delegate.inDirectBufferCallback()) ||
+                    (destination.closeState != NativeMemoryLease.CLOSE_OPEN &&
+                     !destination.delegate.inDirectBufferCallback()))
                 throw new IllegalStateException("lease closing or closed");
             delegate.copyTo(destination.delegate, sourceOffset, destinationOffset, count);
         }
@@ -615,11 +628,25 @@ public final class ManagedMemoryDomain implements AutoCloseable {
             }
             boolean counted = false;
             boolean retryable = false;
+            boolean closedDomainPreAdmission = false;
             try {
                 try { domain.enterJavaReport(); counted = true; }
                 catch (ManagedException error) {
                     if (error.status() == STATUS_CLOSE_GUARD_LIMIT) retryable = true;
-                    else { domain.quarantineAfterUnknown(error.status()); closeFailure = error.status(); closeState = NativeMemoryLease.CLOSE_FAILED; }
+                    else if (error.status() == 7 && domain.isObservedClosedWithoutQuarantine()) {
+                        closedDomainPreAdmission = true;
+                    } else {
+                        domain.quarantineAfterUnknown(error.status());
+                        closeFailure = error.status(); closeState = NativeMemoryLease.CLOSE_FAILED;
+                    }
+                    throw error;
+                } catch (IllegalStateException error) {
+                    if (domain.isForgottenWithoutQuarantine()) {
+                        closedDomainPreAdmission = true;
+                    } else {
+                        domain.quarantineAfterUnknown(-1);
+                        closeFailure = -1; closeState = NativeMemoryLease.CLOSE_FAILED;
+                    }
                     throw error;
                 }
                 final long guard;
@@ -668,13 +695,13 @@ public final class ManagedMemoryDomain implements AutoCloseable {
                 closeState = problem == null ? NativeMemoryLease.CLOSE_RELEASED : NativeMemoryLease.CLOSE_FAILED;
                 if (problem != null) throw propagate(problem);
             } finally {
-                if (!retryable && closeState == NativeMemoryLease.CLOSE_RELEASING) {
+                if (!retryable && !closedDomainPreAdmission && closeState == NativeMemoryLease.CLOSE_RELEASING) {
                     domain.quarantineAfterUnknown(-1);
                     closeFailure = -1; closeState = NativeMemoryLease.CLOSE_FAILED;
                 }
                 if (counted) domain.leaveJavaReport();
                 // Publish retry admission last. This attempt must never observe a later close.
-                if (retryable) {
+                if (retryable || closedDomainPreAdmission) {
                     synchronized (this) { closeState = NativeMemoryLease.CLOSE_OPEN; }
                 }
             }

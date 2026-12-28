@@ -88,9 +88,13 @@ extern "C" mgmem_transfer_result mgmem_stage_send(mgmem_stage *stage, const mgme
         result.ticket = nullptr;
         mgc_lease_release(args->device);
         mgc_lease_release(stage->host);
+        result.status = mgmem_host_detail::translate_submit_status(result.origin_status);
+    } else if (!result.ticket) {
+        result.status = MGMEM_PROVIDER_ERROR;
+    } else {
+        result.status = MGMEM_OK;
     }
     stage->in_flight.fetch_sub(1, std::memory_order_release);
-    result.status = mgmem_host_detail::translate_submit_status(result.origin_status);
     return result;
 }
 

@@ -89,6 +89,10 @@ class ClassifierTest(unittest.TestCase):
                                                   "alignment": 3}]},
                 {"schema_version": 1, "sites": [{"id": "x", "kind": "heap_blocks",
                                                   "heap_allocation": 1}]},
+                {"schema_version": 1, "sites": [{"id": "x", "kind": "heap_blocks",
+                                                  "size_bytes": {"min": 64, "typical": 32}}]},
+                {"schema_version": 1, "sites": [{"id": "x", "kind": "heap_blocks",
+                                                  "size_bytes": {"max": 64, "typical": 128}}]},
         ):
             with self.assertRaises(classifier.InventoryError):
                 classifier.classify_inventory(bad)
@@ -105,11 +109,15 @@ class ClassifierTest(unittest.TestCase):
     def test_cli_writes_output(self):
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:
-            out = Path(tmp) / "out.json"
+            out = Path(tmp) / "nested" / "out.json"
             code = classifier.main(["--inventory", str(ROOT / "ALLOCATION_SITES.json"),
                                     "--output", str(out)])
             self.assertEqual(code, 0)
+            self.assertNotIn(b"\r\n", out.read_bytes())
             self.assertEqual(json.loads(out.read_text(encoding="utf-8"))["summary"]["excluded"], 4)
+            bad_utf8 = Path(tmp) / "bad.json"
+            bad_utf8.write_bytes(b"\xff\xfe")
+            self.assertEqual(classifier.main(["--inventory", str(bad_utf8)]), 1)
         self.assertEqual(classifier.main(["--inventory", str(ROOT / "missing.json")]), 1)
 
 

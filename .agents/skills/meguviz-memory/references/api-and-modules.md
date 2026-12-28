@@ -18,7 +18,7 @@
 | 适配器目录 | CMake 包名 (`find_package(... CONFIG REQUIRED)`) | CMake Target | 头文件 | 适用场景与前提 |
 |---|---|---|---|---|
 | `adapters/compute` | `MeguvizMemoryComputeReadBridge` | `::read_bridge`（System）、`::arena_read_bridge`（Arena，需 `MGMEM_COMPUTE_BRIDGE_BUILD_ARENA=ON`） | `<mgmem/compute_read.h>`、`<mgmem/compute_read_bridge.h>` | 将完整、ready 的 Compute CPU READ lease 零复制导入 Memory（依赖 `MGMEM_CAP_CHECKED_EXTERNAL_RELEASE`） |
-| `adapters/compute_host` | `MeguvizMemoryComputeHostBridge` | `::host_bridge` | `<mgmem/compute_host.h>`、`<mgmem/compute_transfer.h>`、`<mgmem/compute_stage.h>` | 以 Memory 借用创建 Compute host 资源，或通过 `mgmem_upload` / `mgmem_download` / `mgmem_stage_*` 经 Compute `COPY` 传输 |
+| `adapters/compute_host` | `MeguvizMemoryComputeHostBridge` | `::host_bridge` | `<mgmem/compute_host.h>`、`<mgmem/compute_host_bridge.h>`、`<mgmem/compute_transfer.h>`、`<mgmem/compute_stage.h>` | 以 Memory 借用创建 Compute host 资源，或通过 `mgmem_upload` / `mgmem_download` / `mgmem_stage_*` 经 Compute `COPY` 传输 |
 | `adapters/compute_ahb` | `MeguvizMemoryAhbReadBridge` | `::read_bridge` | `<mgmem/ahb_read.h>`、`<mgmem/ahb_map.h>`、`<mgmem/ahb_slot.h>` | Android API `26+`：将单层 RGBA8 AHB 的 Compute READ/WRITE lease 同步映射为 Memory 外部存储 |
 | `adapters/compute_gpu_ahb` | `MeguvizMemoryGpuAhbBridge` | `::gpu_ahb` | `<mgmem/gpu_ahb.h>` | Android API `26+`：协调 Memory READ 借用与 GPU-only AHB WRITE lease 的 fence 交接 |
 | `adapters/gpu_ahb_gles` | `MeguvizMemoryAhbGlesUpload` | `::upload`、可选 `::guarded`（`MGMEM_AHB_GLES_GUARDED=ON`） | `<mgmem/ahb_upload.h>`、`<mgmem/ahb_upload_guarded.h>` | Android API `26+` + GLES3 EGL：将 Memory RGBA8 图像直接 `glTexSubImage2D` 上传到 AHB |
@@ -27,10 +27,11 @@
 
 ## 3. 核心 C ABI 与状态码速查（`<mgmem/mgmem.h>`）
 
-- **版本与能力探针**：
+- **版本、能力探针与溢出检查**：
   - `mgmem_abi_version_v1()` 返回 `(MGMEM_ABI_MAJOR << 16) | MGMEM_ABI_MINOR`（当前 `1.1`）。
   - `mgmem_runtime_origin_v1()` 返回当前装载运行库的路由标识，外部导入结构体的 `managing_runtime_origin` 必须等于目标运行库返回值。
   - `mgmem_capabilities_v1()` 位掩码：`MGMEM_CAP_SYSTEM` (1)、`MGMEM_CAP_ARENA` (2)、`MGMEM_CAP_CUSTOM_PROVIDER` (4)、`MGMEM_CAP_RW_LEASE` (8)、`MGMEM_CAP_EXPLICIT_COLLECTION` (16)、`MGMEM_CAP_EXTERNAL_IMPORT` (32)、`MGMEM_CAP_SOFT_BUDGET` (64)、`MGMEM_CAP_CHECKED_EXTERNAL_RELEASE` (128)、`MGMEM_CAP_ARENA_EXTERNAL_IMPORT` (256)。
+  - 溢出辅助：`mgmem_checked_mul_v1(a, b, &out)`、`mgmem_checked_round_up_v1(bytes, alignment, &out)`（共 23 个核心导出符号）。
 - **域、分配与借用**：
   - `mgmem_domain_create_v1(options, &domain)`：`mode` 取 `MGMEM_SYSTEM` (0) 或 `MGMEM_ARENA` (1)；C 接口须设置 `struct_size`、`abi_major`、`abi_minor`。
   - `mgmem_allocate_v1(domain, bytes, alignment, &owner)`：对齐须为 2 的幂；返回内容**未初始化**。
@@ -42,14 +43,14 @@
   - `mgmem_domain_set_budget_v1(domain, bytes)`：支持设为 `0` 或低于当前已用容量，不影响已存在 `owner`/`lease`。
 - **复用与关闭**：
   - `mgmem_arena_reset_v1`（仅 Arena 且无活跃资源）、`mgmem_domain_trim_v1`（无活跃资源）。
-  - `mgmem_domain_begin_close_v1` → `mgmem_domain_collect_v1` → `mgmem_domain_drain_v1(domain, timeout_ms)` → `mgmem_domain_destroy_v1`。
+  - `mgmem_domain_begin_close_v1` → `mgmem_domain_collect_v1` → `mgmem_domain_drain_v1(domain, timeout_ms)`（仅等待进入 `CLOSED` 或故障隔离，本身不执行回收）→ `mgmem_domain_destroy_v1`。
   - 快照：`mgmem_domain_snapshot_v1(domain, &snap, sizeof(snap))`、`mgmem_domain_import_snapshot_v1(domain, &imp, sizeof(imp))`。
 - **状态码 `mgmem_status`**：
   `0 MGMEM_OK`、`1 MGMEM_INVALID_ARGUMENT`、`2 MGMEM_OVERFLOW`、`3 MGMEM_OUT_OF_MEMORY`、`4 MGMEM_OUT_OF_BUDGET`、`5 MGMEM_STALE_HANDLE`、`6 MGMEM_BUSY`、`7 MGMEM_IS_CLOSED`、`8 MGMEM_UNSUPPORTED`、`9 MGMEM_PROVIDER_ERROR`、`10 MGMEM_TIMEOUT`。
 
 ## 4. C++17 封装速查（`<mgmem/memory.hpp>`）
 
-仅头文件、move-only、`mgmem::domain` / `mgmem::owned_allocation` / `mgmem::borrow` 均持有内部 `shared_ptr<detail::domain_state>`。
+仅头文件、move-only、`mgmem::domain` / `mgmem::owned_allocation` / `mgmem::borrow` 均共享内部引用计数的 `detail::domain_state`。
 
 - **创建域**：`mgmem::domain::create_system(budget, out, provider = nullptr)`、`mgmem::domain::create_arena(budget, chunk, out, provider = nullptr)`。
 - **同步分配与借用**：
@@ -59,16 +60,16 @@
   - `owner.acquire_borrow([offset, length,] access, borrow_out)`：将 `borrow_out` 移入异步任务。
   - `domain.import_external(...)`、`domain.import_external_checked(...)`、`domain.import_external_arena(...)`、`domain.import_external_arena_checked(...)`。
 - **观测与异常处理**：
-  - `domain.observe()` 返回 `domain_observation`（`snapshot`、`imports`、`quarantined`）。
+  - `domain.observe()` 返回 `domain_observation`（`snapshot`、`imports`、`status`、`import_status`、`quarantined`）；读取快照字段前须先核验 `ok()` 或分别检查 `status`/`import_status`。
   - `domain.quarantined()` 查询 checked 外部释放失败触发的粘性隔离态。
-  - `mgmem::or_throw(status)` 抛出 `mgmem::status_error`。
+  - `mgmem::or_throw(status)` 抛出 `mgmem::status_error`（仅启用 C++ 异常时可用）。
 
 ## 5. Android Java / Kotlin API 速查（`io.github.jichuo1.meguviz.memory.android`）
 
 - **`ManagedMemoryDomain`**（实现 `AutoCloseable`）：
   - 工厂：`system(budgetBytes)`、`arena(budgetBytes, chunkBytes)`。
   - 核心操作：`allocate(bytes, alignment)`（**会同步清零分配范围**）、`setBudget(bytes)`、`attachPressure(moderateBytes, criticalBytes)`、`beginClose()` / `close()`、`state()`（`OPEN=0`, `CLOSING=1`, `CLOSED=2`, `QUARANTINED=3`）、`failureStatus()`、`forgetClosed()`、`snapshot()`。
-  - 运行时上限（每份 JNI 库）：`MAX_MANAGED_DOMAINS=1024`、`MAX_MANAGED_ALLOCATIONS=65536`、`MAX_MANAGED_LEASES=65536`、`MAX_CLOSE_GUARDS=65536`、`MAX_CLEANUP_WORKERS=32`，对应异常状态码 `256..260`。
+  - 运行时上限（每份 JNI 库）：`MAX_MANAGED_DOMAINS=1024`（256）、`MAX_MANAGED_ALLOCATIONS=65536`（257）、`MAX_MANAGED_LEASES=65536`（258）、`MAX_CLEANUP_WORKERS=32`（259）、`MAX_CLOSE_GUARDS=65536`（260），依次对应 `ManagedMemoryDomain.ManagedException` 异常状态码 `256..260`。
 - **`ManagedMemoryDomain.Allocation` / `Lease`**：
   - `borrowRead()` / `borrowRead(offset, bytes)`、`borrowWrite()` / `borrowWrite(offset, bytes)`。
   - `read` / `write`、`copyTo(destination, srcOffset, dstOffset, count)`、`withDirectBuffer([offset, length,] action)`。

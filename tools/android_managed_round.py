@@ -736,9 +736,11 @@ def run(args):
         if stdout_file and not stdout_file.closed: stdout_file.close()
         if stderr_file and not stderr_file.closed: stderr_file.close()
         receipt['finished_at_utc'] = utc()
+        publication_failed = False
         try:
             save()
         except Exception as error:
+            publication_failed = True
             marker = {'state': 'INCOMPLETE_RECEIPT_PUBLICATION', 'reason': safe_reason(error),
                       'plan_sha256': receipt['plan_sha256'], 'device_serial_sha256': receipt['device_serial_sha256'],
                       'remote_process_state': receipt.get('remote_process_state', 'UNKNOWN'),
@@ -747,7 +749,8 @@ def run(args):
             try: atomic_receipt(out / 'receipt.failure.json', marker)
             except Exception: pass
             print(json.dumps({'state': marker['state'], 'reason': marker['reason']}))
-            return 2
+    if publication_failed:
+        return 2
     print(json.dumps({'state': receipt['state'], 'freezer_observation': receipt['freezer_observation'],
                       'cgroup_samples': len(receipt['cgroup_samples']), 'reason': receipt.get('reason')}))
     return 0 if receipt['state'].startswith('PASS_FUNCTIONAL_POSTFLIGHT_') else 2

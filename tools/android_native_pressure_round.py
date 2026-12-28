@@ -271,7 +271,7 @@ def verify_local(apk, aar, sdk_core, build_receipt, abi, expected_certificate, a
             'build_receipt_identity_mismatch')
     require(r8.get('instrumentation_retained') is True and r8.get('managed_native_signatures_retained') is True and
             r8.get('shrink_witness_removed') is True and r8.get('callback_retained') is True and
-            r8.get('native_method_count') == 37 and r8.get('device_execution') == 'NOT_RUN', 'r8_build_evidence_missing')
+            r8.get('native_method_count') == native_builder.EXPECTED_JNI_COUNT and r8.get('device_execution') == 'NOT_RUN', 'r8_build_evidence_missing')
     with zipfile.ZipFile(apk) as app, zipfile.ZipFile(aar) as library:
         require(len(app.namelist()) == len(set(app.namelist())) and
                 len(library.namelist()) == len(set(library.namelist())), 'duplicate_package_member')
@@ -337,7 +337,7 @@ def verify_build_logs(built, work):
         require(label in steps, 'build_javap_missing')
         owner = native_builder.JAVA_PACKAGE + klass
         expected[owner] = native_builder.native_descriptors(steps[label].read_text(encoding='utf-8'))
-    require(sum(map(len, expected.values())) == 37 and 'dexdump' in steps, 'build_jni_count_mismatch')
+    require(sum(map(len, expected.values())) == native_builder.EXPECTED_JNI_COUNT and 'dexdump' in steps, 'build_jni_count_mismatch')
     dumped = steps['dexdump'].read_text(encoding='utf-8')
     native_builder.validate_dex(dumped, expected)
     require(dumped.count("Class descriptor  : 'L" + INSTRUMENT.replace('.', '/') + ";'") == 1,
@@ -728,9 +728,11 @@ def run(args):
         if stdout_file and not stdout_file.closed: stdout_file.close()
         if stderr_file and not stderr_file.closed: stderr_file.close()
         receipt['finished_at_utc'] = utc()
+        publication_failed = False
         try:
             save()
         except Exception as error:
+            publication_failed = True
             marker = {'state': 'INCOMPLETE_RECEIPT_PUBLICATION', 'reason': safe_reason(error),
                       'plan_sha256': receipt['plan_sha256'], 'device_serial_sha256': receipt['device_serial_sha256'],
                       'remote_process_state': receipt.get('remote_process_state', 'UNKNOWN'),
@@ -739,7 +741,8 @@ def run(args):
             try: atomic_receipt(out / 'receipt.failure.json', marker)
             except Exception: pass
             print(json.dumps({'state': marker['state'], 'reason': marker['reason']}))
-            return 2
+    if publication_failed:
+        return 2
     print(json.dumps({'state': receipt['state'], 'freezer_observation': receipt['freezer_observation'],
                       'cgroup_samples': len(receipt['cgroup_samples']), 'reason': receipt.get('reason')}))
     return 0 if receipt['state'].startswith('PASS_FUNCTIONAL_POSTFLIGHT_') else 2

@@ -11,6 +11,20 @@
 
 #include <mgmem/pressure.h>
 
+#ifndef MGMEM_ANDROID_JNI_API
+#if defined(_WIN32) && (defined(MGMEM_ANDROID_JNI_SHARED) || defined(MGMEM_PRESSURE_SHARED))
+# if defined(MGMEM_ANDROID_JNI_BUILDING) || defined(MGMEM_PRESSURE_BUILDING)
+#  define MGMEM_ANDROID_JNI_API __declspec(dllexport)
+# else
+#  define MGMEM_ANDROID_JNI_API __declspec(dllimport)
+# endif
+#elif !defined(_WIN32) && defined(__GNUC__)
+# define MGMEM_ANDROID_JNI_API __attribute__((visibility("default")))
+#else
+# define MGMEM_ANDROID_JNI_API
+#endif
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -49,13 +63,14 @@ extern "C" {
  * Precondition failures in register (NULL pointers, lifetime->version != 1,
  * length == 0, length > INT64_MAX or SIZE_MAX, unknown access/flags, or
  * owner.runtime_origin mismatch) return INVALID_ARGUMENT and zero *out_registration;
- * token exhaustion (> INT64_MAX) returns OVERFLOW. No JNI DSO unload while
+ * exceeding the 65536 active/quarantined registration limit returns OUT_OF_MEMORY,
+ * and token exhaustion (> INT64_MAX) returns OVERFLOW. No JNI DSO unload while
  * registrations, access calls, or quarantined entries exist is supported. */
-MGMEM_PRESSURE_API mgmem_status mgmem_android_borrow_register_v1(
+MGMEM_ANDROID_JNI_API mgmem_status mgmem_android_borrow_register_v1(
     mgmem_domain *domain, const mgmem_domain_lifetime_v1 *lifetime,
     mgmem_handle_v1 owner, uint64_t offset, uint64_t length, uint32_t access, uint32_t flags,
     uint64_t *out_registration);
-MGMEM_PRESSURE_API mgmem_status mgmem_android_borrow_cancel_v1(uint64_t registration);
+MGMEM_ANDROID_JNI_API mgmem_status mgmem_android_borrow_cancel_v1(uint64_t registration);
 
 #ifdef __cplusplus
 }

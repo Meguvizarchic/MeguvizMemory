@@ -44,7 +44,8 @@ class CandidateContracts(unittest.TestCase):
     def fixture(self, directory):
         root = directory / 'source'
         root.mkdir()
-        names = ['CMakeLists.txt', 'src/mgmem.cpp', 'cmake/MeguvizMemoryConfig.cmake.in',
+        names = ['CMakeLists.txt', 'LICENSE', 'LICENSE-APACHENC', 'NOTICE',
+                 'src/mgmem.cpp', 'cmake/MeguvizMemoryConfig.cmake.in',
                  'adapters/android/CMakeLists.txt', 'adapters/android/native/pressure.cpp',
                  'adapters/android/native/pressure_jni.cpp', 'adapters/android/native/borrow_jni.cpp',
                  'adapters/android/native/workspace_jni.cpp', 'adapters/android/consumer-rules.pro',
@@ -114,9 +115,17 @@ class CandidateContracts(unittest.TestCase):
             subject.validate_jni_symbols('  1: 00000000 0 FUNC GLOBAL DEFAULT UND ' + symbol, expected)
         with self.assertRaisesRegex(ValueError, 'jni_export_missing'):
             subject.validate_jni_symbols('  1: 00000010 16 FUNC WEAK DEFAULT 12 ' + symbol, expected)
-        with self.assertRaisesRegex(ValueError, 'test_native_export'):
+        for bad_line in (
+            '  2: 00000020 16 FUNC GLOBAL DEFAULT 12 mgmem_pressure_test_x',
+            '  2: 00000020 16 FUNC GLOBAL DEFAULT 12 mgmem_managed_test_pressure_gate_arm',
+            '  2: 00000020 16 FUNC GLOBAL DEFAULT 12 mgmem_borrow_test_fail_staging_allocation',
+            '  2: 00000020 16 FUNC WEAK DEFAULT 12 mgmem_managed_test_weak',
+        ):
+            with self.subTest(bad_line=bad_line), self.assertRaisesRegex(ValueError, 'test_native_export'):
+                subject.validate_jni_symbols('  1: 00000010 16 FUNC GLOBAL DEFAULT 12 ' + symbol + '\n' + bad_line, expected)
+        with self.assertRaisesRegex(ValueError, 'test_jni_export'):
             subject.validate_jni_symbols('  1: 00000010 16 FUNC GLOBAL DEFAULT 12 ' + symbol +
-                '\n  2: 00000020 16 FUNC GLOBAL DEFAULT 12 mgmem_pressure_test_x', expected)
+                '\n  2: 00000020 16 FUNC WEAK DEFAULT 12 ' + subject.JAVA_PREFIX + 'ManagedMemoryDomain_nativeTestingHook', expected)
         with self.assertRaisesRegex(ValueError, 'unresolved_pressure_symbol'):
             subject.validate_jni_symbols('  1: 00000010 16 FUNC GLOBAL DEFAULT 12 ' + symbol +
                 '\n  2: 00000000 0 FUNC GLOBAL DEFAULT UND mgmem_pressure_create_v2', expected)
@@ -127,6 +136,7 @@ class CandidateContracts(unittest.TestCase):
                                      'ManagedMemoryDomain$Lease', 'ManagedMemoryDomain$Pressure',
                                      'ManagedMemoryDomain$ManagedException'))
         subject.validate_keep_rules(rules)
+        subject.validate_keep_rules((subject.ROOT / 'adapters/android/consumer-rules.pro').read_bytes())
         with self.assertRaisesRegex(ValueError, 'keep_rule_missing'):
             subject.validate_keep_rules(rules.replace(b'ManagedMemoryDomain$Pressure', b'MissingPressure'))
 
@@ -142,13 +152,14 @@ class CandidateContracts(unittest.TestCase):
                  'lib/cmake/MeguvizMemory/MeguvizMemoryAndroidJniTargets-release.cmake': b'',
                  'share/MeguvizMemory/licenses/llvm-NOTICE.txt': b'',
                  'share/MeguvizMemory/licenses/LICENSE': b'',
+                 'share/MeguvizMemory/licenses/LICENSE-APACHENC': b'',
                  'share/MeguvizMemory/licenses/NOTICE': b''}
         subject.validate_sdk_members(files, {'a.h': b'h'})
         with self.assertRaisesRegex(ValueError, 'sdk_unexpected_or_missing_member'):
             subject.validate_sdk_members({**files, 'bin/unexpected': b'x'}, {'a.h': b'h'})
-        del files['lib/libmgmem.so']
-        with self.assertRaisesRegex(ValueError, 'sdk_unexpected_or_missing_member'):
-            subject.validate_sdk_members(files, {'a.h': b'h'})
+        for name in ('lib/libmgmem.so', 'share/MeguvizMemory/licenses/LICENSE-APACHENC'):
+            with self.subTest(missing=name), self.assertRaisesRegex(ValueError, 'sdk_unexpected_or_missing_member'):
+                subject.validate_sdk_members({k: v for k, v in files.items() if k != name}, {'a.h': b'h'})
 
     def test_sdk_requires_installed_jni_target_metadata(self):
         files = {'include/mgmem/a.h': b'h', 'lib/libmgmem.so': b'a', 'lib/libmgmem_pressure.a': b'b',
@@ -162,6 +173,7 @@ class CandidateContracts(unittest.TestCase):
                  'lib/cmake/MeguvizMemory/MeguvizMemoryAndroidJniTargets-release.cmake': b'',
                  'share/MeguvizMemory/licenses/llvm-NOTICE.txt': b'',
                  'share/MeguvizMemory/licenses/LICENSE': b'',
+                 'share/MeguvizMemory/licenses/LICENSE-APACHENC': b'',
                  'share/MeguvizMemory/licenses/NOTICE': b''}
         subject.validate_sdk_members(files, {'a.h': b'h'})
         for name in ('lib/libmgmem_pressure_jni.so',

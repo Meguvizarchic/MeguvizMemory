@@ -15,7 +15,7 @@
 # else
 #  define MGMEM_PRESSURE_API __declspec(dllimport)
 # endif
-#elif defined(__GNUC__)
+#elif !defined(_WIN32) && defined(__GNUC__) && defined(MGMEM_PRESSURE_SHARED)
 # define MGMEM_PRESSURE_API __attribute__((visibility("default")))
 #else
 # define MGMEM_PRESSURE_API
@@ -143,12 +143,15 @@ MGMEM_PRESSURE_API mgmem_status mgmem_pressure_create_v2(mgmem_domain *domain,
     const mgmem_domain_lifetime_v1 *lifetime, const mgmem_pressure_options_v2 *options,
     mgmem_pressure_controller **out);
 /* Try-admission only: OK yields a nonzero queued ticket, BUSY yields no ticket.
+ * NULL ticket returns INVALID_ARGUMENT; otherwise *ticket is zeroed on error.
  * No core, provider, trim or free operation runs on the submitting thread. */
 MGMEM_PRESSURE_API mgmem_status mgmem_pressure_submit_v2(mgmem_pressure_controller *controller,
     uint32_t pressure, uint64_t *ticket);
 /* Synchronous: on success commits manual budget and returns application order.
- * A queued event and this call are ordered by application, not enqueue time.
- * Do not call from a framework callback or while holding a managed-domain lock. */
+ * NULL apply_sequence returns INVALID_ARGUMENT; otherwise *apply_sequence is
+ * zeroed on error. A queued event and this call are ordered by application,
+ * not enqueue time. Do not call from a framework callback or while holding a
+ * managed-domain lock. */
 MGMEM_PRESSURE_API mgmem_status mgmem_pressure_set_manual_budget_v2(mgmem_pressure_controller *controller,
     uint64_t bytes, uint64_t *apply_sequence);
 /* An accepted ticket is QUEUED until applied, failed or cancelled. Completed

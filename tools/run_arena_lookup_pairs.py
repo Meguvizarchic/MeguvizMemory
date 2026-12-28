@@ -33,7 +33,10 @@ def sha(path):
 
 
 def save(path, value):
-    path.write_text(json.dumps(value, indent=2, ensure_ascii=False, allow_nan=False) + "\n", encoding="utf-8")
+    raw = (json.dumps(value, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
+    pending = path.with_name(path.name + ".pending")
+    pending.write_bytes(raw)
+    os.replace(pending, path)
 
 
 def require(condition, reason):
@@ -215,7 +218,8 @@ def main():
                             require(sha(destination) == digest, "runtime_changed_while_staging")
                             staged[destination.resolve()] = digest
                         env = dict(os.environ)
-                        env["PATH"] = str(directory) + os.pathsep + env.get("PATH", "")
+                        existing_path = env.get("PATH", "")
+                        env["PATH"] = str(directory) + (os.pathsep + existing_path if existing_path else "")
                         if sys.platform.startswith("linux"):
                             env["LD_LIBRARY_PATH"] = str(directory)
                             env.pop("LD_PRELOAD", None)

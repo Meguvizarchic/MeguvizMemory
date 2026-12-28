@@ -96,12 +96,14 @@ def main() -> int:
         CONSUMER / 'java/io/github/jichuo1/meguviz/memory/image/JavaImage.java',
         CONSUMER / 'tests/PressureRetryJvmTest.java',
         CONSUMER / 'verify_host.py', CONSUMER / 'run_host_ci.py',
-        root / 'consumers/image/CMakeLists.txt', root / 'consumers/image/main.cpp']
+        root / 'consumers/image/CMakeLists.txt', root / 'consumers/image/main.cpp',
+        root / 'consumers/image/image_common.hpp']
     before = {path.relative_to(root).as_posix(): digest(path) for path in source_paths}
     core_before = digest(core)
     env = os.environ.copy()
     env['JAVA_HOME'] = str(java_home)
-    env['PATH'] = str(java_home / 'bin') + os.pathsep + env.get('PATH', '')
+    existing_path = env.get('PATH', '')
+    env['PATH'] = str(java_home / 'bin') + (os.pathsep + existing_path if existing_path else '')
     out.mkdir(parents=True, exist_ok=False)
     logs = out / 'private-logs'; logs.mkdir()
     operations = []

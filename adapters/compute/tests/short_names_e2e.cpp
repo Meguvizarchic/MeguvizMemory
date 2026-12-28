@@ -29,7 +29,7 @@ static void verify_bytes(mgmem_domain *domain, mgmem_handle_v1 owner) {
     mgmem_borrow_v1 read{};
     CHECK(mgmem_borrow_acquire_v1(domain, owner, 0, 64, MGMEM_WRITE, &read) != MGMEM_OK);
     CHECK(mgmem_borrow_acquire_v1(domain, owner, 0, 64, MGMEM_READ, &read) == MGMEM_OK);
-    for (uint64_t i = 0; i < read.length; ++i) CHECK(static_cast<unsigned char *>(read.data)[i] == i);
+    for (uint64_t i = 0; i < read.length; ++i) CHECK(static_cast<unsigned char *>(read.data)[i] == static_cast<unsigned char>(i));
     CHECK(mgmem_borrow_release_v1(domain, read.lease) == MGMEM_OK);
 }
 

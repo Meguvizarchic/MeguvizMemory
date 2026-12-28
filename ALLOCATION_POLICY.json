@@ -54,7 +54,7 @@
       "site_id": "bil.dexkit-session",
       "mode": "system",
       "rollback": "system",
-      "rationale": "Single dense long-lived input; arena saves no provider call (recorded A1/A3 backing ratio 1.0).",
+      "rationale": "Single dense long-lived input; arena saves no provider call.",
       "owner": "jichuo1",
       "review_by": "2027-05-01"
     },

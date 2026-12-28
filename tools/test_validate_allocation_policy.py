@@ -117,7 +117,7 @@ class ValidatorTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             classified_path = tmp / "classification.json"
-            receipt_path = tmp / "receipt.json"
+            receipt_path = tmp / "nested" / "receipt.json"
             self.assertEqual(classifier.main(
                 ["--inventory", str(ROOT / "ALLOCATION_SITES.json"),
                  "--output", str(classified_path)]), 0)
@@ -125,9 +125,21 @@ class ValidatorTest(unittest.TestCase):
                 ["--policy", str(ROOT / "ALLOCATION_POLICY.json"),
                  "--classification", str(classified_path),
                  "--output", str(receipt_path)]), 0)
+            self.assertNotIn(b"\r\n", receipt_path.read_bytes())
             receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
             self.assertEqual(receipt["result"], "PASS")
             self.assertFalse(receipt["performance_qualified"])
+            shadow_path = tmp / "shadow.json"
+            shadow_path.write_text('{"verdict": "arena_recommended"}\n', encoding="utf-8")
+            self.assertEqual(validator.main(
+                ["--policy", str(ROOT / "ALLOCATION_POLICY.json"),
+                 "--classification", str(classified_path),
+                 "--shadow", f"s={shadow_path}",
+                 "--shadow", f"s={shadow_path}"]), 1)
+
+    def test_missing_classification_field_rejected(self):
+        with self.assertRaises(validator.PolicyError):
+            validator.validate(policy([]), {"schema_version": 1, "sites": [{"id": "s"}]}, {})
 
 
 if __name__ == "__main__":

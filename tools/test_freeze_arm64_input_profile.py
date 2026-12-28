@@ -11,8 +11,8 @@ import io
 import json
 import os
 from pathlib import Path
-import secrets
 import struct
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -137,19 +137,20 @@ class DriftTests(unittest.TestCase):
                 profile.confined(Path('unused'), Path('.'))
 
     def test_actual_hardlink_rejected(self):
+        (profile.ROOT / 'build').mkdir(exist_ok=True)
         root = profile.build_root()
-        directory = root / ('profile-negative-' + secrets.token_hex(8))
-        directory.mkdir()
-        first, second = directory / 'first', directory / 'second'
-        first.write_bytes(b'fake input')
-        try:
-            os.link(first, second)
-        except OSError:
-            self.skipTest('hard links are unavailable in this filesystem')
-        with self.assertRaises(ValueError):
-            profile.regular(first, root)
-        with self.assertRaisesRegex(ValueError, 'tool_invalid'):
-            profile.external_file(first)
+        with tempfile.TemporaryDirectory(prefix='profile-negative-', dir=root) as tmp:
+            directory = Path(tmp)
+            first, second = directory / 'first', directory / 'second'
+            first.write_bytes(b'fake input')
+            try:
+                os.link(first, second)
+            except OSError:
+                self.skipTest('hard links are unavailable in this filesystem')
+            with self.assertRaises(ValueError):
+                profile.regular(first, root)
+            with self.assertRaisesRegex(ValueError, 'tool_invalid'):
+                profile.external_file(first)
 
     def test_external_link_ancestor_rejected(self):
         with mock.patch.object(Path, 'lstat', return_value=SimpleNamespace(st_mode=0)), \

@@ -121,9 +121,11 @@ def verify_sdk(archive, evidence, sdk, max_total=MAX_SDK_TOTAL):
     prepare.require(archive_size <= 256 * 1024 * 1024 and
                     re.fullmatch(r'[0-9a-f]{40}', metadata.get('source_commit', '')) is not None,
                     'candidate_evidence_invalid')
-    if zipfile.is_zipfile(archive):
+    is_zip = zipfile.is_zipfile(archive)
+    if is_zip:
         prepare.require(metadata.get('state') == 'PASS_SCOPED_ENGINEERING_CANDIDATES', 'candidate_evidence_invalid')
-        candidate = metadata.get('windows', metadata.get('windows_host', {}))
+        candidate = metadata.get('windows') if 'windows' in metadata else metadata.get('windows_host')
+        prepare.require(isinstance(candidate, dict), 'candidate_evidence_invalid')
         expected_hash, expected_size = candidate.get('sha256'), candidate.get('bytes')
     else:
         prepare.require(metadata.get('state') == 'PASS_SCOPED_LINUX_HOST_ENGINEERING_CANDIDATE', 'candidate_evidence_invalid')
@@ -133,7 +135,7 @@ def verify_sdk(archive, evidence, sdk, max_total=MAX_SDK_TOTAL):
                     'candidate_archive_mismatch')
     entries = {}
     total = 0
-    if zipfile.is_zipfile(archive):
+    if is_zip:
         with zipfile.ZipFile(archive) as z:
             names = z.namelist()
             prepare.require(len(names) == len(set(names)) and len(names) <= 512, 'candidate_members_invalid')
@@ -215,7 +217,7 @@ def verify_paired(stage):
 
 
 def cache_values(build, mode, dex_stage, paired_stage, sdk):
-    text = (build / 'CMakeCache.txt').read_text(encoding='utf-8')
+    text = prepare_consumer.read_regular(build / 'CMakeCache.txt', prepare_consumer.MAX_FILE).decode('utf-8')
     expected = {'DEX_TRACE_MODE': mode, 'DEX_TRACE_STAGE': str(dex_stage),
                 'PAIRED_TRACE_STAGE': str(paired_stage),
                 'MeguvizMemory_DIR': str(sdk / 'lib/cmake/MeguvizMemory'),
@@ -379,11 +381,20 @@ def publish_pair_binding(directory, binding):
 
 def progress(out, completed, current, state='RUNNING'):
     pending = out / 'progress.pending'
+    target = out / 'progress.json'
     data = {'state': state, 'completed_pairs': completed, 'total_pairs': len(VARIANTS) * len(CASES),
             'current': current, 'performance_qualified': False}
     with pending.open('x', encoding='utf-8', newline='\n') as stream:
         json.dump(data, stream); stream.write('\n'); stream.flush(); os.fsync(stream.fileno())
-    os.replace(pending, out / 'progress.json')
+    deadline = time.monotonic() + 1.0
+    while True:
+        try:
+            os.replace(pending, target)
+            return
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.025)
 
 
 def main(args):

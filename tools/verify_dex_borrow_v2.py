@@ -28,13 +28,18 @@ VARIANTS = ("D-C0", "D-Z0", "D-C1", "D-C2")
 CASES = ("normal", "cross-thread", "invalid-lease", "corrupt-input", "borrow-budget", "query-closed", "cancel-job")
 
 
+def require(condition: bool, reason: object) -> None:
+    if not condition:
+        raise RuntimeError(str(reason))
+
+
 def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def save(path: Path, value: object) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
 
 
 def main() -> None:
@@ -47,14 +52,14 @@ def main() -> None:
     args = parser.parse_args()
     source_lock = json.loads(args.source_lock.read_text(encoding="utf-8"))
     sdk_files = [entry for entry in source_lock["files"] if entry["root"] == "DexMeguviz"]
-    assert sdk_files, "no frozen SDK closure in source lock"
+    require(bool(sdk_files), "no frozen SDK closure in source lock")
     checked = []
     for entry in sdk_files:
         file = args.sdk / entry["path"]
         checked.append({"path": entry["path"], "expected_sha256": entry["sha256"],
                         "actual_sha256": digest(file), "bytes": file.stat().st_size})
-        assert checked[-1]["actual_sha256"] == entry["sha256"], f"frozen SDK drift: {entry['path']}"
-    assert digest(args.input) == INPUT_SHA256 and args.input.stat().st_size == 10540184, "wrong real DEX input"
+        require(checked[-1]["actual_sha256"] == entry["sha256"], f"frozen SDK drift: {entry['path']}")
+    require(digest(args.input) == INPUT_SHA256 and args.input.stat().st_size == 10540184, "wrong real DEX input")
     sdk_identity = hashlib.sha256(json.dumps(checked, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     gate = {
         "schema_version": 1, "state": "PASS_FOR_SCOPED_FROZEN_SDK",
@@ -67,20 +72,24 @@ def main() -> None:
     }
     save(args.output / "borrow_contract_gate.json", gate)
     env = dict(os.environ)
-    env["PATH"] = str(ROOT / "install/host/bin") + os.pathsep + env.get("PATH", "")
+    env_key = "PATH" if os.name == "nt" else "LD_LIBRARY_PATH"
+    runtime_dir = ROOT / ("install/host/bin" if os.name == "nt" else "install/host/lib")
+    existing_env = env.get(env_key, "")
+    env[env_key] = str(runtime_dir) + (os.pathsep + existing_env if existing_env else "")
     suffix = ".exe" if os.name == "nt" else ""
     binaries = {name: args.build_dir / (name + suffix)
                 for name in ("mgmem_dex_paired_v2", "mgmem_dex_paired_v2_diagnostic")}
     for binary in binaries.values():
-        assert binary.is_file(), f"missing build: {binary.name}"
+        require(binary.is_file(), f"missing build: {binary.name}")
     runs = []
     for name, binary in binaries.items():
         for variant in VARIANTS:
             for case in CASES if name == "mgmem_dex_paired_v2" else ("normal",):
                 command = [str(binary), str(args.input), "--variant", variant, "--case", case]
-                result = subprocess.run(command, capture_output=True, text=True, env=env, timeout=30)
-                assert result.returncode == 0, (binary.name, variant, case, result.returncode, result.stdout, result.stderr)
-                assert not result.stderr.strip(), result.stderr
+                result = subprocess.run(command, capture_output=True, text=True,
+                                        encoding="utf-8", errors="replace", env=env, timeout=30)
+                require(result.returncode == 0, (binary.name, variant, case, result.returncode, result.stdout, result.stderr))
+                require(not result.stderr.strip(), result.stderr)
                 payload = json.loads(result.stdout)
                 checks = {
                     "success": payload["success"] is True,
@@ -106,21 +115,23 @@ def main() -> None:
                     checks["result_outlives_snapshot"] = payload["snapshot_released_before_last_read"] is True
                 if case in ("cross-thread", "cancel-job"):
                     checks["final_sdk_callback_on_other_thread"] = payload["final_release_on_other_thread"] is True
-                assert all(checks.values()), (binary.name, variant, case, checks)
+                require(all(checks.values()), (binary.name, variant, case, checks))
                 runs.append({"binary": binary.name, "variant": variant, "case": case, "checks": checks,
                              "native": payload, "timing_use": "FUNCTIONAL_ONLY_NOT_PERFORMANCE_SAMPLES"})
     invalid = subprocess.run([str(binaries["mgmem_dex_paired_v2"]), str(args.input), "--variant", "D-Z1"],
-                             capture_output=True, text=True, env=env, timeout=30)
+                             capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=30)
     invalid_payload = json.loads(invalid.stdout)
-    assert invalid.returncode == 1 and not invalid_payload["success"] and invalid_payload["final_resource_state"] == "UNQUALIFIED"
+    require(invalid.returncode == 1 and not invalid_payload["success"] and invalid_payload["final_resource_state"] == "UNQUALIFIED",
+            ("unsupported_variant_not_rejected", invalid.returncode, invalid_payload))
     sources = ("consumers/dex/paired_v2.cpp", "consumers/dex/CMakeLists.txt", "tools/verify_dex_borrow_v2.py")
+    runtime_lib = runtime_dir / ("mgmem.dll" if os.name == "nt" else "libmgmem.so")
     receipt = {
         "schema_version": 1, "state": "PASS_HOST_FUNCTIONAL_ONLY", "device_executed": False,
         "performance_qualification": "NOT_STARTED_NEW_PROTOCOL_NOT_FROZEN", "old_experiment_modified": False,
         "input": {"bytes": args.input.stat().st_size, "sha256": digest(args.input), "publication": "HASH_ONLY_INPUT_NOT_PUBLISHED"},
         "build": {"platform": "Windows-x86_64" if os.name == "nt" else os.name, "kind": "Release",
                   "executables": [{"name": binary.name, "sha256": digest(binary)} for binary in binaries.values()],
-                  "memory_installed_library_sha256": digest(ROOT / "install/host/bin/mgmem.dll") if os.name == "nt" else None},
+                  "memory_installed_library_sha256": digest(runtime_lib) if runtime_lib.is_file() else None},
         "source_identity": [{"path": name, "sha256": digest(ROOT / name)} for name in sources],
         "contract_gate_sha256": digest(args.output / "borrow_contract_gate.json"),
         "checks_passed": len(runs), "checks_total": len(runs), "runs": runs,

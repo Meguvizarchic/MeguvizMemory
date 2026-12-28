@@ -78,7 +78,7 @@ mgmem_status translate(MgcStatus status) noexcept {
 
 using ImportChecked = mgmem_status (*)(mgmem_domain *, const mgmem_external_buffer_checked_v1 *, mgmem_handle_v1 *);
 
-#if defined(__GNUC__)
+#if defined(__GNUC__) && !defined(_WIN32)
 #define MGMEM_COMPUTE_BRIDGE_INTERNAL __attribute__((visibility("hidden")))
 #else
 #define MGMEM_COMPUTE_BRIDGE_INTERNAL
@@ -108,7 +108,7 @@ MGMEM_COMPUTE_BRIDGE_INTERNAL mgmem_status mgmem_compute_import_read_impl(
         info.access != MGC_ACCESS_READ || info.dependency_kind != MGC_DEPENDENCY_READY ||
         info.byte_offset != 0 || !info.capacity_bytes || info.byte_length != info.capacity_bytes)
         return MGMEM_UNSUPPORTED;
-    if (info.capacity_bytes > std::numeric_limits<std::size_t>::max())
+    if (info.capacity_bytes > (std::numeric_limits<std::size_t>::max)())
         return MGMEM_OVERFLOW;
 
     auto *mapping = new (std::nothrow) Mapping{{1}, {false}, {MGC_SUCCESS}, lease, on_unmap_error, error_context};
@@ -146,13 +146,19 @@ MGMEM_COMPUTE_BRIDGE_INTERNAL mgmem_status mgmem_compute_import_read_impl(
     if (!mapping->transferred.load(std::memory_order_acquire)) {
         status = finish_mapping(mapping);
         if (status != MGC_SUCCESS) {
+            *out = {};
             *out_compute_status = status;
             return MGMEM_COMPUTE_ROLLBACK_QUARANTINED;
         }
-    } else {
-        status = mapping->unmap_status.load(std::memory_order_acquire);
-        if (status != MGC_SUCCESS) *out_compute_status = status;
+        release_reference(mapping);
+        if (result == MGMEM_OK) {
+            *out = {};
+            return MGMEM_PROVIDER_ERROR;
+        }
+        return result;
     }
+    status = mapping->unmap_status.load(std::memory_order_acquire);
+    if (status != MGC_SUCCESS) *out_compute_status = status;
     release_reference(mapping);
     return result;
 }

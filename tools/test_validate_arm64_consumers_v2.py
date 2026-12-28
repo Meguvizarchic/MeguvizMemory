@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -26,6 +27,7 @@ from validate_arm64_consumers_v2 import ROOT, ConsumerRunner, core_checks, curre
 
 class OfflineFunctionalGates(unittest.TestCase):
     def setUp(self):
+        (ROOT / "build").mkdir(exist_ok=True)
         self.temporary = tempfile.TemporaryDirectory(dir=ROOT / "build", prefix="functional-v2-offline-")
         self.addCleanup(self.temporary.cleanup)
         self.directory = Path(self.temporary.name)
@@ -45,7 +47,9 @@ class OfflineFunctionalGates(unittest.TestCase):
         args = SimpleNamespace(adb=Path(sys.executable), serial=self.serial, admission=self.admission,
                                dex_input=ROOT / "artifacts/local/perf-inputs/bilibili-9.17.0-classes.dex",
                                overall_timeout=600, task_timeout=30, cpu=2)
-        return ConsumerRunner(args, output)
+        instance = ConsumerRunner(args, output)
+        self.addCleanup(shutil.rmtree, instance.cache, True)
+        return instance
 
     def test_finite_unique_plan(self):
         specs = make_specs()
@@ -58,7 +62,7 @@ class OfflineFunctionalGates(unittest.TestCase):
         for program, name in (("mgmem_core_tests", "019-test-mgmem_core_tests.stdout.txt"),
                               ("mgmem_c_consumer", "020-test-mgmem_c_consumer.stdout.txt"),
                               ("mgmem_cpp_consumer", "021-test-mgmem_cpp_consumer.stdout.txt")):
-            stdout = (folder / name).read_text()
+            stdout = (folder / name).read_text(encoding="utf-8")
             self.assertTrue(all(core_checks(program, stdout)[1].values()), program)
             broken = stdout.replace('"status":"PASS"', '"status":"FAIL"').replace('"success":true', '"success":false')
             self.assertNotEqual(broken, stdout)
@@ -133,7 +137,7 @@ class OfflineFunctionalGates(unittest.TestCase):
                 self.assertNotIn(secret, path.read_bytes())
 
     def test_dex_contract_replays_32_host_cases_and_rejects_bad_checksum(self):
-        receipt = json.loads((ROOT / "artifacts/research-20261030/dex/functional_receipt.json").read_text())
+        receipt = json.loads((ROOT / "artifacts/research-20261030/dex/functional_receipt.json").read_text(encoding="utf-8"))
         self.assertEqual(len(receipt["runs"]), 32)
         for row in receipt["runs"]:
             self.assertTrue(all(dex_checks(row["native"], row["variant"], row["case"], row["native"]["diagnostic"]).values()))
@@ -142,7 +146,7 @@ class OfflineFunctionalGates(unittest.TestCase):
         self.assertFalse(all(dex_checks(native, row["variant"], row["case"], native["diagnostic"]).values()))
 
     def test_image_contract_replays_156_host_cases_and_rejects_bad_close(self):
-        receipt = json.loads((ROOT / "artifacts/research-20261030/image/image_oracle_receipt.json").read_text())
+        receipt = json.loads((ROOT / "artifacts/research-20261030/image/image_oracle_receipt.json").read_text(encoding="utf-8"))
         self.assertEqual(len(receipt["commands"]), 156)
         for row in receipt["commands"]:
             native = row["result"]

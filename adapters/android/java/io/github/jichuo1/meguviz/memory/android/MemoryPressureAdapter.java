@@ -85,7 +85,8 @@ public final class MemoryPressureAdapter implements ComponentCallbacks2, AutoClo
     public long[] logicalSnapshot() { return backend.snapshot(); }
     public boolean awaitClosed(long timeoutMillis) {
         if (timeoutMillis < 0 || timeoutMillis > 60_000) throw new IllegalArgumentException("bounded timeout required");
-        if (timeoutMillis>0 && Looper.myLooper()==Looper.getMainLooper())
+        Looper mainLooper = Looper.getMainLooper();
+        if (timeoutMillis>0 && mainLooper!=null && Looper.myLooper()==mainLooper)
             throw new IllegalStateException("positive close waits require a worker thread");
         return backend.awaitClosed(timeoutMillis);
     }

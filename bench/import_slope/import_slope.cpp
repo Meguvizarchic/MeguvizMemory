@@ -32,7 +32,12 @@
 #include <vector>
 
 #if defined(_WIN32)
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
 #include <malloc.h>
 #include <windows.h>
 #else
@@ -76,7 +81,7 @@ std::string module_path() {
 #if defined(_WIN32)
     HMODULE module = nullptr;
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-            reinterpret_cast<LPCWSTR>(&mgmem_import_external_v1), &module))
+            reinterpret_cast<LPCWSTR>(reinterpret_cast<uintptr_t>(&mgmem_import_external_v1)), &module))
         throw std::runtime_error("runtime_module_not_observed");
     std::vector<wchar_t> path(32768);
     const DWORD length = GetModuleFileNameW(module, path.data(), static_cast<DWORD>(path.size()));

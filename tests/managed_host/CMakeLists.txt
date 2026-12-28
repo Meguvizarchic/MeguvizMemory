@@ -68,6 +68,11 @@ add_library(mgmem_managed_plain SHARED "${ROOT}/src/mgmem.cpp"
 target_compile_features(mgmem_managed_plain PRIVATE cxx_std_17)
 target_include_directories(mgmem_managed_plain PRIVATE "${ROOT}/include" ${JNI_INCLUDE_DIRS})
 target_link_libraries(mgmem_managed_plain PRIVATE Threads::Threads)
+if(MSVC)
+  target_compile_options(mgmem_managed_plain PRIVATE /W4 /permissive- /utf-8)
+else()
+  target_compile_options(mgmem_managed_plain PRIVATE -Wall -Wextra -Wpedantic)
+endif()
 set_target_properties(mgmem_managed_plain PROPERTIES OUTPUT_NAME mgmem_pressure_jni
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/plain" LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/plain" ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/plain")
 add_test(NAME managed_plain COMMAND ${Java_JAVA_EXECUTABLE}

@@ -119,6 +119,22 @@ class RunAdoptionTest(unittest.TestCase):
                                 "--out-dir", str(out)])
             self.assertEqual(code, 0)
 
+    def test_invalid_and_duplicate_trace_sites_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            trace = Path(tmp) / "trace.jsonl"
+            trace.write_text('{"bytes":64,"alignment":16}\n', encoding="utf-8")
+            for bad in ("../escape", "a/b", "a\\b", "ns::fn", "..", "."):
+                with self.assertRaises(runner.RunError):
+                    runner._parse_traces([f"{bad}={trace}"])
+                with self.assertRaises(runner.RunError):
+                    runner.run(ROOT / "ALLOCATION_SITES.json", Path(tmp) / "out",
+                               None, [(bad, trace)])
+            with self.assertRaises(runner.RunError):
+                runner._parse_traces([f"dup={trace}", f"dup={trace}"])
+            with self.assertRaises(runner.RunError):
+                runner.run(ROOT / "ALLOCATION_SITES.json", Path(tmp) / "out2",
+                           None, [("dup", trace), ("dup", trace)])
+
 
 if __name__ == "__main__":
     unittest.main()

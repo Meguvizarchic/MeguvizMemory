@@ -53,11 +53,13 @@ def main():
     out = args.out_dir.resolve()
     out.mkdir(parents=True, exist_ok=False)
     receipt = {'scope': 'HOST_JVM_JNI_AND_SYNTHETIC_ANDROID_STUBS_ONLY', 'status': 'FAIL',
-               'sample_source_sha256': digest(SOURCE), 'test_source_sha256': digest(TEST),
-               'verifier_sha256': digest(Path(__file__)), 'fixture_managed_class_sha256': digest(managed),
-               'fixture_context_stub_sha256': digest(stub), 'fixture_native_sha256': digest(libraries[0]),
                'android_runtime': 'NOT_RUN', 'device': 'NOT_RUN', 'performance': 'NOT_MEASURED'}
     try:
+        receipt.update({
+            'sample_source_sha256': digest(SOURCE), 'test_source_sha256': digest(TEST),
+            'verifier_sha256': digest(Path(__file__)), 'fixture_managed_class_sha256': digest(managed),
+            'fixture_context_stub_sha256': digest(stub), 'fixture_native_sha256': digest(libraries[0]),
+        })
         compiled = out / 'classes'
         compiled.mkdir()
         compile_result = subprocess.run([javac, '--release', '8', '-cp', str(fixture), '-d', str(compiled),
@@ -67,10 +69,14 @@ def main():
         if compile_result.returncode:
             receipt['reason'] = 'JAVAC_FAILED_SEE_LOCAL_STDERR'
         else:
+            env = os.environ.copy()
+            if os.name != 'nt':
+                existing_ld = env.get('LD_LIBRARY_PATH', '')
+                env['LD_LIBRARY_PATH'] = str(native_dir) + (os.pathsep + existing_ld if existing_ld else '')
             test = subprocess.run([java, '-Djava.library.path=' + str(native_dir), '-cp',
                                    str(compiled) + os.pathsep + str(fixture),
                                    'io.github.jichuo1.meguviz.memory.sample.ManagedPressureSampleHostTest'],
-                                  capture_output=True, timeout=30, check=False)
+                                  env=env, capture_output=True, timeout=30, check=False)
             (out / 'test.stdout').write_bytes(test.stdout)
             (out / 'test.stderr').write_bytes(test.stderr)
             receipt['test_exit_code'] = test.returncode
@@ -79,9 +85,10 @@ def main():
             else:
                 receipt['reason'] = 'HOST_TEST_FAILED_SEE_LOCAL_OUTPUT'
     except (OSError, UnicodeError, subprocess.TimeoutExpired) as error:
-        (out / 'diagnostic.txt').write_text(str(error), encoding='utf-8')
+        (out / 'diagnostic.txt').write_text(str(error), encoding='utf-8', newline='\n')
         receipt['reason'] = 'LOCAL_RUN_ERROR_SEE_LOCAL_DIAGNOSTIC'
-    (out / 'receipt.json').write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    (out / 'receipt.json').write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + '\n',
+                                      encoding='utf-8', newline='\n')
     print(json.dumps({'status': receipt['status'], 'scope': receipt['scope']}))
     return 0 if receipt['status'] == 'PASS' else 1
 

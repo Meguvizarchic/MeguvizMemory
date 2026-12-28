@@ -26,6 +26,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 import sys
 
 import classify_allocation_sites as classifier
@@ -33,9 +34,17 @@ import generate_policy_draft as drafter
 import shadow_estimate as shadow
 import validate_allocation_policy as validator
 
+SAFE_SITE_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
 
 class RunError(ValueError):
     pass
+
+
+def _validate_trace_site(site: str) -> None:
+    if (not isinstance(site, str) or not SAFE_SITE_RE.fullmatch(site)
+            or site in (".", "..") or ".." in site or site.startswith(".") or site.endswith(".")):
+        raise RunError(f"invalid trace site identifier: {site!r}")
 
 
 def _write_json(path: Path, payload) -> bytes:
@@ -49,6 +58,12 @@ def run(inventory_path: Path, out_dir: Path, policy_path=None, traces=(),
         thresholds=None, preset=None) -> dict:
     if out_dir.exists():
         raise RunError(f"output directory already exists: {out_dir}; pick a new one")
+    seen_sites = set()
+    for site, _ in traces:
+        _validate_trace_site(site)
+        if site in seen_sites:
+            raise RunError(f"duplicate trace for site {site!r}")
+        seen_sites.add(site)
     shadow.resolve_thresholds(preset, thresholds)  # validate even without traces
     inventory = json.loads(inventory_path.read_text(encoding="utf-8-sig"))
     classified = classifier.classify_inventory(inventory)
@@ -106,10 +121,15 @@ def run(inventory_path: Path, out_dir: Path, policy_path=None, traces=(),
 
 def _parse_traces(items):
     traces = []
+    seen = set()
     for item in items:
         site, sep, name = item.partition("=")
         if not sep or not site or not name:
             raise RunError(f"--trace expects site=path, got {item!r}")
+        _validate_trace_site(site)
+        if site in seen:
+            raise RunError(f"duplicate --trace for site {site!r}")
+        seen.add(site)
         traces.append((site, Path(name)))
     return traces
 

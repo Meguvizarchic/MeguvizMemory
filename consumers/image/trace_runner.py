@@ -136,6 +136,8 @@ def bounded_capture(command, environment, deadline):
             process.wait(timeout=5)
         except BaseException:
             pass
+        if isinstance(error, RunFailure):
+            raise
         raise RunFailure('child_control_unknown', 'UNKNOWN_PROCESS_STATE') from error
 
 
@@ -145,11 +147,13 @@ def run(args):
     root = ROOT.resolve(strict=True)
     build = (root / 'build').resolve(strict=True)
     replay.require(build.is_relative_to(root), 'build_root_outside_workspace')
-    out = args.out_dir.resolve()
+    out_raw = args.out_dir
+    replay.require(not out_raw.is_symlink(), 'output_not_fresh_build_child')
+    out = out_raw.resolve()
     replay.require(out != build and out.is_relative_to(build) and not out.exists(), 'output_not_fresh_build_child')
     capture = args.capture_exe.resolve(strict=True)
     source = args.input.resolve(strict=True)
-    replay.require(capture.is_file() and source.is_file(), 'input_or_capture_missing')
+    replay.require(capture.is_file() and source.is_file() and not args.input.is_symlink(), 'input_or_capture_missing')
     if args.provider != 'direct':
         replay.require(args.core is not None and args.core.is_file(), 'core_path_required')
     out.mkdir(parents=True, exist_ok=False)
@@ -181,7 +185,8 @@ def run(args):
             runtime = args.runtime_dir.resolve(strict=True)
             replay.require(runtime.is_dir(), 'runtime_directory_missing')
             variable = 'PATH' if os.name == 'nt' else 'LD_LIBRARY_PATH'
-            environment[variable] = str(runtime) + os.pathsep + environment.get(variable, '')
+            existing_var = environment.get(variable, '')
+            environment[variable] = str(runtime) + (os.pathsep + existing_var if existing_var else '')
         capture_attempted = True
         exit_code, stdout, stderr, timed_out, overflow = bounded_capture(command, environment, deadline)
         write_new(out / 'capture.stdout', stdout); write_new(out / 'capture.stderr', stderr)
@@ -235,8 +240,8 @@ def run(args):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise RunFailure('replay_deadline_before_start', 'NOT_STARTED')
-        worker_command = [sys.executable, str(WORKER), '--receipt', str(receipt_path), '--trace', str(trace),
-                          '--input', str(snapshot), '--timeout-seconds', str(remaining)]
+        worker_command = [sys.executable, '-E', '-s', '-S', str(WORKER), '--receipt', str(receipt_path),
+                          '--trace', str(trace), '--input', str(snapshot), '--timeout-seconds', str(remaining)]
         if selected_core is not None: worker_command += ['--core', str(selected_core)]
         replay_attempted = True
         worker_exit, worker_stdout, worker_stderr, worker_timeout, worker_overflow = bounded_capture(

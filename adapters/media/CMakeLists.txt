@@ -50,6 +50,10 @@ if(MGMEM_MEDIA_BRIDGE_BUILD_TESTS)
   enable_testing()
   add_executable(mgmem_media_read_bridge_tests tests/media_read_bridge_tests.cpp)
   target_compile_features(mgmem_media_read_bridge_tests PRIVATE cxx_std_17)
+  target_compile_options(mgmem_media_read_bridge_tests PRIVATE
+    "$<$<CXX_COMPILER_ID:MSVC>:/W4;/permissive-;/utf-8>"
+    "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
+  set_target_properties(mgmem_media_read_bridge_tests PROPERTIES CXX_EXTENSIONS OFF)
   if(TARGET mgmem_media_arena_read_bridge)
     target_compile_definitions(mgmem_media_read_bridge_tests PRIVATE MGMEM_MEDIA_TEST_ARENA)
     target_link_libraries(mgmem_media_read_bridge_tests PRIVATE mgmem_media_arena_read_bridge)
@@ -60,9 +64,16 @@ if(MGMEM_MEDIA_BRIDGE_BUILD_TESTS)
   set_tests_properties(media_read_bridge PROPERTIES TIMEOUT 30)
   add_executable(mgmem_media_short_c tests/short_names.c)
   target_compile_features(mgmem_media_short_c PRIVATE c_std_11)
+  target_compile_options(mgmem_media_short_c PRIVATE
+    "$<$<C_COMPILER_ID:MSVC>:/W4;/utf-8>"
+    "$<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
   target_link_libraries(mgmem_media_short_c PRIVATE mgmem_media_read_bridge)
   add_executable(mgmem_media_short_cpp tests/short_names_cpp.cpp)
   target_compile_features(mgmem_media_short_cpp PRIVATE cxx_std_17)
+  target_compile_options(mgmem_media_short_cpp PRIVATE
+    "$<$<CXX_COMPILER_ID:MSVC>:/W4;/permissive-;/utf-8>"
+    "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
+  set_target_properties(mgmem_media_short_cpp PROPERTIES CXX_EXTENSIONS OFF)
   target_link_libraries(mgmem_media_short_cpp PRIVATE mgmem_media_read_bridge)
   if(TARGET mgmem_media_arena_read_bridge)
     target_compile_definitions(mgmem_media_short_c PRIVATE MGMEM_TEST_SHORT_ARENA)

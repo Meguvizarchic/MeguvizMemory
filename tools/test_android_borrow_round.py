@@ -12,6 +12,7 @@ import hashlib
 import json
 from pathlib import Path
 import secrets
+import tempfile
 from types import SimpleNamespace
 from unittest import mock
 
@@ -172,6 +173,8 @@ class FakeProcess:
 class FakeDevice:
     calls = []
     sample_frozen = False
+    identity_changed = False
+    identity_calls = 0
     expected_apk = b''
     other_busy = False
     installation_timeout = False
@@ -180,8 +183,10 @@ class FakeDevice:
         self.receipt = receipt; self.installed = False; self.deadline = None
     def gate(self, label):
         self.receipt['gates'].append({'name': label, 'result': 'PASS_OBSERVATIONAL_ONLY'})
-    def pid(self): return '1234' if self.sample_frozen else None
-    def process_identity(self, pid, uid): return 'f' * 64
+    def pid(self): return '1234' if (self.sample_frozen or self.identity_changed) else None
+    def process_identity(self, pid, uid):
+        FakeDevice.identity_calls += 1
+        return 'e' * 64 if self.identity_changed and FakeDevice.identity_calls >= 2 else 'f' * 64
     def freeze_sample(self, pid, uid):
         return {'mode': '1' if self.sample_frozen else '0', 'frozen': '1' if self.sample_frozen else '0',
                 'pid_sha256': 'a' * 64, 'cgroup_path_sha256': 'b' * 64, 'observed_at_utc': 'fixture'}
@@ -214,8 +219,8 @@ class FakeDevice:
         return 0, values[label], ''
 
 
-def synthetic_run(work, frozen=False, timeout=False, fail=False, late_exit=False, other_busy=False, install_timeout=False, other_user=False):
-    suffix = str(frozen) + str(timeout) + str(fail) + str(late_exit) + str(other_busy) + str(install_timeout) + str(other_user)
+def synthetic_run(work, frozen=False, timeout=False, fail=False, late_exit=False, other_busy=False, install_timeout=False, other_user=False, identity_changed=False):
+    suffix = str(frozen) + str(timeout) + str(fail) + str(late_exit) + str(other_busy) + str(install_timeout) + str(other_user) + str(identity_changed)
     serial = 'synthetic-device'; apk = work / ('apk-' + suffix); apk.write_bytes(b'synthetic-apk')
     plan_path = work / ('plan-' + suffix + '.json')
     plan = {'scope': 'SYNTHETIC_NO_DEVICE', 'apk_sha256': hashlib.sha256(apk.read_bytes()).hexdigest(),
@@ -227,13 +232,13 @@ def synthetic_run(work, frozen=False, timeout=False, fail=False, late_exit=False
                            plan_sha256=hashlib.sha256(plan_path.read_bytes()).hexdigest(),
                            adb=work / 'NO_ADB', out_dir=work / ('receipts-' + suffix),
                            private_dir=work / ('private-' + suffix))
-    FakeDevice.calls = []; FakeDevice.sample_frozen = frozen; FakeDevice.expected_apk = apk.read_bytes()
+    FakeDevice.calls = []; FakeDevice.sample_frozen = frozen; FakeDevice.identity_changed = identity_changed; FakeDevice.identity_calls = 0; FakeDevice.expected_apk = apk.read_bytes()
     FakeDevice.other_busy = other_busy; FakeDevice.installation_timeout = install_timeout; FakeDevice.other_user_package = other_user
     clock = {'launched': False, 'start_seen': False}
     def fake_popen(command, stdout, stderr):
         assert str(args.adb) == str(command[0])
         clock['launched'] = True
-        return FakeProcess(stdout, stderr, frozen or timeout, fail)
+        return FakeProcess(stdout, stderr, frozen or timeout or identity_changed, fail)
     with mock.patch.object(runner, 'BASE', work), mock.patch.object(runner, 'Device', FakeDevice), \
          mock.patch.object(runner, 'validate_plan', return_value=({'apk': apk}, {})), \
          mock.patch.object(runner.subprocess, 'Popen', side_effect=fake_popen):
@@ -266,6 +271,10 @@ def synthetic_run(work, frozen=False, timeout=False, fail=False, late_exit=False
         assert value['installation_outcome'] == 'UNKNOWN_REQUIRES_READ_ONLY_RECHECK'
         assert value['remote_process_state'] == 'UNKNOWN_POSTFLIGHT_NOT_COMPLETED'
         assert not [x for x in FakeDevice.calls if x[0] == 'stop-only-own-diagnostic']
+    elif identity_changed:
+        assert result == 2 and value['state'] == 'TIMEOUT_OR_PROCESS_CHANGE_INCOMPLETE'
+        assert value['stop_reason'] == 'OWN_PROCESS_CHANGED' and not value['normal_domain_closed_proven']
+        assert not [x for x in FakeDevice.calls if x[0] == 'stop-only-own-diagnostic']
     elif frozen:
         assert result == 2 and value['state'] == 'ENVIRONMENT_FROZEN_INCOMPLETE'
         assert value['freezer_observation'] == 'FROZEN_OBSERVED' and not value['normal_domain_closed_proven']
@@ -285,15 +294,17 @@ def synthetic_run(work, frozen=False, timeout=False, fail=False, late_exit=False
 
 
 def main():
-    work = runner.ROOT / 'build' / ('borrow-runner-offline-' + secrets.token_hex(8))
-    work.mkdir(parents=True, exist_ok=False)
-    parsers(); atomic(work)
-    synthetic_run(work); synthetic_run(work, frozen=True); synthetic_run(work, timeout=True); synthetic_run(work, fail=True)
-    synthetic_run(work, late_exit=True); synthetic_run(work, frozen=True, other_busy=True); synthetic_run(work, install_timeout=True)
-    synthetic_run(work, other_user=True)
+    build_dir = runner.ROOT / 'build'
+    build_dir.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='borrow-runner-offline-', dir=build_dir) as temp_dir:
+        work = Path(temp_dir)
+        parsers(); atomic(work)
+        synthetic_run(work); synthetic_run(work, frozen=True); synthetic_run(work, timeout=True); synthetic_run(work, fail=True)
+        synthetic_run(work, late_exit=True); synthetic_run(work, frozen=True, other_busy=True); synthetic_run(work, install_timeout=True)
+        synthetic_run(work, other_user=True); synthetic_run(work, identity_changed=True)
     print(json.dumps({'state': 'PASS_OFFLINE_SYNTHETIC_NO_DEVICE', 'coverage': ['strict_report', 'occupancy',
           'v2_close_states_and_separate_quarantine', 'v1_not_promoted', 'receipt_atomic',
-          'unobserved_freezer', 'observed_freeze', 'timeout_own_only_cleanup']}))
+          'unobserved_freezer', 'observed_freeze', 'process_identity_change', 'timeout_own_only_cleanup']}))
 
 
 if __name__ == '__main__':

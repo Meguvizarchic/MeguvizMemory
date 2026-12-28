@@ -23,9 +23,12 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import struct
 import sys
+import tarfile
 import time
+import zipfile
 
 import capture
 import paired_compare as paired
@@ -244,7 +247,28 @@ def remaining(deadline):
 
 def controlled_path(path, boundary, maximum):
     result = prepare_consumer.confined(path, boundary, must_exist=True)
-    prepare_consumer.read_regular(result, maximum)
+    before = result.lstat()
+    prepare.require(not prepare_consumer.is_link(before) and stat.S_ISREG(before.st_mode) and
+                    before.st_nlink == 1 and 0 <= before.st_size <= maximum, 'source_file_invalid')
+    flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0)
+    fd = os.open(result, flags)
+    total = 0
+    with os.fdopen(fd, 'rb') as stream:
+        opened = os.fstat(stream.fileno())
+        prepare.require(stat.S_ISREG(opened.st_mode) and opened.st_nlink == 1 and
+                        (opened.st_dev, opened.st_ino, opened.st_size) ==
+                        (before.st_dev, before.st_ino, before.st_size), 'source_file_changed')
+        while True:
+            chunk = stream.read(min(1024 * 1024, maximum + 1 - total))
+            if not chunk:
+                break
+            total += len(chunk)
+            prepare.require(total <= maximum, 'source_file_changed')
+        after = os.fstat(stream.fileno())
+    current = result.lstat()
+    signature = lambda value: (value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns)
+    prepare.require(not prepare_consumer.is_link(current) and total == before.st_size and total <= maximum and
+                    signature(after) == signature(before) == signature(current), 'source_file_changed')
     return result
 
 
@@ -460,7 +484,7 @@ def main():
     except paired.TraceIncomplete as error:
         print(json.dumps(error.report, ensure_ascii=False, allow_nan=False))
         return 2
-    except (OSError, ValueError, TypeError, KeyError, UnicodeError) as error:
+    except (OSError, ValueError, TypeError, KeyError, UnicodeError, zipfile.BadZipFile, tarfile.TarError) as error:
         print(json.dumps({'state': 'INCOMPLETE', 'reason': type(error).__name__,
                           'cleanup_outcome': 'UNKNOWN_OR_WORKER_REPORTED_LOCALLY'}))
         return 2

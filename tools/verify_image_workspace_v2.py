@@ -89,7 +89,10 @@ def main() -> int:
     directory.mkdir(parents=True, exist_ok=True)
     environment = os.environ.copy()
     if args.runtime_dir:
-        environment["PATH"] = str(args.runtime_dir.resolve()) + os.pathsep + environment.get("PATH", "")
+        runtime_str = str(args.runtime_dir.resolve())
+        env_key = "PATH" if os.name == "nt" else "LD_LIBRARY_PATH"
+        existing = environment.get(env_key, "")
+        environment[env_key] = runtime_str + (os.pathsep + existing if existing else "")
     rows, models, fixtures = [], [], []
 
     def run(case_id: str, source: Path, target: Path, provider: str, layout: str,
@@ -97,16 +100,17 @@ def main() -> int:
             width: int = 0, height: int = 0, expected_error: str | None = None) -> None:
         command = [str(executable), str(source), str(target), "--provider", provider,
                    "--layout", layout, "--frames", str(frames)] + extra
+        code, stdout, stderr, parsed, launch_error = None, "", "", {}, None
         try:
             result = subprocess.run(command, capture_output=True, env=environment,
                                     timeout=30, check=False)
+            code = result.returncode
             stdout, stderr = result.stdout.decode("utf-8", "replace"), result.stderr.decode("utf-8", "replace")
             parsed = json.loads(stdout) if stdout.strip() else {}
-            code, launch_error = result.returncode, None
         except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError) as error:
-            code, stdout, stderr, parsed, launch_error = None, "", "", {}, type(error).__name__
-        (directory / f"{case_id}.stdout.json").write_text(stdout, encoding="utf-8")
-        (directory / f"{case_id}.stderr.txt").write_text(stderr, encoding="utf-8")
+            launch_error = type(error).__name__
+        (directory / f"{case_id}.stdout.json").write_text(stdout, encoding="utf-8", newline="\n")
+        (directory / f"{case_id}.stderr.txt").write_text(stderr, encoding="utf-8", newline="\n")
         checks = {"launched_and_parsed": code is not None and launch_error is None,
                   "closed": parsed.get("closed") is True,
                   "cleanup_observed_success": parsed.get("cleanup_ok") is True,
@@ -192,7 +196,7 @@ def main() -> int:
                                "Direct System keeps owner storage until worker join; it does not expose the Memory close API.",
                                "Row layout savings belong to the ordinary consumer; no Memory-specific time benefit is claimed."]}
     args.receipt.parent.mkdir(parents=True, exist_ok=True)
-    args.receipt.write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    args.receipt.write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
     model_check = {"schema_version": 1, "task": "MM-014.R5", "status": "PASS" if receipt["all_passed"] else "FAIL",
                    "scope": "REQUESTED_PAYLOAD_AND_PROVIDER_CAPACITY_ONLY",
                    "layout_benefit_owner": "ORDINARY_CONSUMER_NOT_MEMORY",
@@ -203,7 +207,7 @@ def main() -> int:
                    "all_models": models,
                    "rss_pss_time_energy": "UNMEASURED_OR_UNQUALIFIED"}
     args.receipt.with_name("workspace_model_check.json").write_text(
-        json.dumps(model_check, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        json.dumps(model_check, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
     print(json.dumps({"all_passed": receipt["all_passed"], "passed": receipt["passed_count"],
                       "commands": len(rows), "receipt": str(args.receipt)}, ensure_ascii=False))
     return 0 if receipt["all_passed"] else 1

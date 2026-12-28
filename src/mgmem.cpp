@@ -51,11 +51,11 @@
 namespace {
 using u64 = uint64_t;
 constexpr u64 max_u64 = std::numeric_limits<u64>::max();
-// On 32-bit targets SIZE_MAX (4 GiB - 1) exceeds PTRDIFF_MAX (2 GiB - 1);
-// bound object capacities to PTRDIFF_MAX so pointer offsets never hit UB.
-constexpr u64 max_object_bytes = sizeof(size_t) <= 4
-    ? static_cast<u64>(std::numeric_limits<std::ptrdiff_t>::max())
-    : std::numeric_limits<size_t>::max();
+// Bound object capacities to PTRDIFF_MAX on both 32-bit and 64-bit targets
+// so pointer arithmetic (ptr + offset) never hits UB and default malloc never
+// receives > PTRDIFF_MAX requests. Alignment remains bounded by SIZE_MAX.
+constexpr u64 max_object_bytes =
+    static_cast<u64>((std::numeric_limits<std::ptrdiff_t>::max)());
 std::atomic<u64> next_domain_id{1};
 unsigned char runtime_anchor;
 u64 runtime_origin() noexcept { return static_cast<u64>(reinterpret_cast<uintptr_t>(&runtime_anchor)); }
@@ -68,17 +68,26 @@ bool compute_drain_deadline(u64 timeout_ms, std::chrono::steady_clock::time_poin
     using milliseconds = std::chrono::milliseconds;
     using clock = std::chrono::steady_clock;
     const auto now = clock::now();
-    const auto remaining = clock::time_point::max() - now;
-    auto max_ms = std::chrono::duration_cast<milliseconds>(clock::duration::max() / 4).count();
-    const auto remaining_ms = std::chrono::duration_cast<milliseconds>(remaining).count();
-    if (remaining_ms < max_ms) max_ms = remaining_ms;
+    const auto max_tp = (clock::time_point::max)();
+    auto max_ms = std::chrono::duration_cast<milliseconds>((clock::duration::max)() / 4).count();
+    if (now > clock::time_point{}) {
+        const auto remaining_ms = std::chrono::duration_cast<milliseconds>(max_tp - now).count();
+        if (remaining_ms < max_ms) max_ms = remaining_ms;
+    }
     if constexpr (sizeof(std::time_t) <= 4) {
-        // Bound against 32-bit timespec::tv_sec (INT32_MAX s) on 32-bit Android/Linux.
-        const int64_t now_sec = std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch()).count();
-        const int64_t limit_sec = static_cast<int64_t>(std::numeric_limits<int32_t>::max()) - 1;
-        const int64_t clamped_now = now_sec < 0 ? 0 : now_sec;
-        const int64_t safe_sec = clamped_now >= limit_sec ? 0 : limit_sec - clamped_now;
-        const int64_t safe_ms = safe_sec * 1000;
+        // Bound against 32-bit timespec::tv_sec (INT32_MAX s) on 32-bit
+        // Android/Linux, including CLOCK_REALTIME fallback when minSdk < 30
+        // lacks pthread_cond_clockwait.
+        auto clamp_sec_ms = [](int64_t now_sec) noexcept -> int64_t {
+            constexpr int64_t limit_sec = static_cast<int64_t>((std::numeric_limits<int32_t>::max)()) - 1;
+            const int64_t clamped_now = now_sec < 0 ? 0 : now_sec;
+            const int64_t safe_sec = clamped_now >= limit_sec ? 0 : limit_sec - clamped_now;
+            return safe_sec * 1000;
+        };
+        const int64_t steady_sec = std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch()).count();
+        const int64_t sys_sec = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        const int64_t safe_ms = (std::min)(clamp_sec_ms(steady_sec), clamp_sec_ms(sys_sec));
         if (safe_ms < max_ms) max_ms = safe_ms;
     }
     if (max_ms < 0 || timeout_ms > static_cast<u64>(max_ms)) return false;
@@ -138,11 +147,20 @@ mgmem_status guarded(Function &&function) noexcept {
     }
 }
 
+} // namespace
+
+namespace mgmem_detail {
+using u64 = uint64_t;
+
+struct RangeClaim;
+using ForeignMap = std::map<uintptr_t, RangeClaim *>;
+
 struct RangeClaim {
     uintptr_t begin = 0;
     uintptr_t end = 0;
     u64 external_id = 0;
     std::atomic<bool> releasing{false};
+    ForeignMap::iterator map_it{};
     // External imports and custom-provider backings may return arbitrary
     // addresses, so their claims must be checked against every live range.
     // Default-allocator blocks cannot overlap one another.
@@ -437,6 +455,10 @@ public:
 
 using AllocationTable = HandleTable<Allocation>;
 using LeaseTable = HandleTable<Lease>;
+} // namespace mgmem_detail
+
+namespace {
+using namespace mgmem_detail;
 
 // This registry is scoped to one loaded runtime. It stores no domain pointers.
 // Lock order is strictly:
@@ -503,6 +525,15 @@ struct RangeRegistry {
     size_t external_id_count() noexcept {
         std::lock_guard<std::mutex> lock(foreign_mutex);
         return external_ids.size();
+    }
+
+    size_t overlap_claim_count() noexcept {
+        std::lock_guard<std::mutex> lock(foreign_mutex);
+        return overlap_claims.size();
+    }
+
+    size_t foreign_count_value() const noexcept {
+        return foreign_count.load(std::memory_order_acquire);
     }
 
     size_t spare_claim_count() noexcept {
@@ -614,20 +645,29 @@ void foreign_map_insert_noexcept(RangeRegistry &registry, RangeClaim &claim) noe
     registry.foreign_map_spares.pop_back();
     handle.key() = claim.begin;
     handle.mapped() = &claim;
-    registry.foreign_map.insert(std::move(handle));
-    claim.indexed = true;
+    auto res = registry.foreign_map.insert(std::move(handle));
+    if (res.inserted) {
+        claim.map_it = res.position;
+        claim.indexed = true;
+    }
 }
 
-struct AllDefaultShardsLock {
-    std::array<DefaultClaimShard, default_claim_shards> &shards;
-    explicit AllDefaultShardsLock(RangeRegistry &registry) : shards(registry.default_shards) {
-        for (size_t i = 0; i < default_claim_shards; ++i) shards[i].mutex.lock();
+// Caller holds registry.foreign_mutex (single writer of foreign_count).
+// Publishes 0 -> 1 with seq_cst before scanning default shards; paired with
+// seq_cst shard.claim_count store before seq_cst foreign_count load on default
+// fast paths to eliminate locking empty shards without a Dekker store-load race.
+struct ForeignZeroToOneGate {
+    std::atomic<size_t> &count;
+    bool active = false;
+    bool committed = false;
+    ForeignZeroToOneGate(std::atomic<size_t> &c, bool need_gate) noexcept : count(c), active(need_gate) {
+        if (active) count.store(1, std::memory_order_seq_cst);
     }
-    AllDefaultShardsLock(const AllDefaultShardsLock &) = delete;
-    AllDefaultShardsLock &operator=(const AllDefaultShardsLock &) = delete;
-    ~AllDefaultShardsLock() noexcept {
-        for (size_t i = default_claim_shards; i > 0; --i) shards[i - 1].mutex.unlock();
+    ~ForeignZeroToOneGate() noexcept {
+        if (active && !committed) count.store(0, std::memory_order_release);
     }
+    ForeignZeroToOneGate(const ForeignZeroToOneGate &) = delete;
+    ForeignZeroToOneGate &operator=(const ForeignZeroToOneGate &) = delete;
 };
 
 mgmem_status claim_range(const void *data, u64 bytes, u64 external_id, Backing &backing) noexcept {
@@ -640,62 +680,55 @@ mgmem_status claim_range(const void *data, u64 bytes, u64 external_id, Backing &
     try {
         auto &registry = range_registry();
         std::lock_guard<std::mutex> foreign_lock(registry.foreign_mutex);
-        if (registry.external_ids.find(external_id) != nullptr) return MGMEM_BUSY;
-        if (foreign_map_overlaps_any(registry.foreign_map, begin, end)) return MGMEM_BUSY;
-        for (const auto &claim : registry.overlap_claims) {
-            if (ranges_overlap(begin, end, claim)) return MGMEM_BUSY;
-        }
-        const bool already_foreign = registry.foreign_count.load(std::memory_order_relaxed) != 0;
-        auto commit_import = [&]() -> mgmem_status {
-            ensure_foreign_map_spare(registry, registry.reserved_foreign_map_nodes + 1);
-            auto node = claim_node_acquire(registry.foreign_claims, registry.foreign_spares);
-            try {
-                registry.external_ids.insert_fresh(external_id, uint8_t{1});
-            } catch (...) {
-                if (registry.foreign_spares.size() >= max_claim_spares) registry.foreign_claims.erase(node);
-                else registry.foreign_spares.splice(registry.foreign_spares.end(), registry.foreign_claims, node);
-                trim_foreign_map_spares(registry);
-                throw;
-            }
-            auto &claim = *node;
-            claim.begin = begin;
-            claim.end = end;
-            claim.external_id = external_id;
-            claim.releasing.store(false, std::memory_order_relaxed);
-            claim.foreign = true;
-            claim.indexed = false;
-            claim.in_overlap = false;
-            claim.has_reserved_map_node = false;
-            claim.published = true;
-            claim.shard = 0;
-            foreign_map_insert_noexcept(registry, claim);
-            // Publish foreign_count while shard locks (for 0->1) or foreign_mutex are held.
-            registry.foreign_count.fetch_add(1, std::memory_order_release);
-            backing.claim_node = node;
-            backing.claim_active = true;
-            return MGMEM_OK;
-        };
+        const size_t cur_foreign = registry.foreign_count.load(std::memory_order_relaxed);
+        const bool already_foreign = cur_foreign != 0;
         if (already_foreign) {
-            // foreign_count >= 1 while we hold foreign_mutex: all concurrent default
-            // publishes must acquire foreign_mutex, so empty shards cannot gain claims.
-            for (auto &shard : registry.default_shards) {
-                if (shard.claim_count.load(std::memory_order_acquire) == 0) continue;
-                std::lock_guard<std::mutex> shard_lock(shard.mutex);
-                for (const auto &claim : shard.claims) {
-                    if (ranges_overlap(begin, end, claim)) return MGMEM_BUSY;
-                }
+            if (registry.external_ids.find(external_id) != nullptr) return MGMEM_BUSY;
+            if (foreign_map_overlaps_any(registry.foreign_map, begin, end)) return MGMEM_BUSY;
+            for (const auto &claim : registry.overlap_claims) {
+                if (ranges_overlap(begin, end, claim)) return MGMEM_BUSY;
             }
-            return commit_import();
         }
-        // 0 -> 1 transition: acquire all default shards in ascending order so no
-        // concurrent default publish can slip past foreign_count == 0.
-        AllDefaultShardsLock shard_locks(registry);
-        for (const auto &shard : registry.default_shards) {
+        ForeignZeroToOneGate gate(registry.foreign_count, !already_foreign);
+        const auto shard_load_order = already_foreign ? std::memory_order_acquire : std::memory_order_seq_cst;
+        for (auto &shard : registry.default_shards) {
+            if (shard.claim_count.load(shard_load_order) == 0) continue;
+            std::lock_guard<std::mutex> shard_lock(shard.mutex);
             for (const auto &claim : shard.claims) {
                 if (ranges_overlap(begin, end, claim)) return MGMEM_BUSY;
             }
         }
-        return commit_import();
+        ensure_foreign_map_spare(registry, registry.reserved_foreign_map_nodes + 1);
+        auto node = claim_node_acquire(registry.foreign_claims, registry.foreign_spares);
+        try {
+            registry.external_ids.insert_fresh(external_id, uint8_t{1});
+        } catch (...) {
+            if (registry.foreign_spares.size() >= max_claim_spares) registry.foreign_claims.erase(node);
+            else registry.foreign_spares.splice(registry.foreign_spares.end(), registry.foreign_claims, node);
+            trim_foreign_map_spares(registry);
+            throw;
+        }
+        auto &claim = *node;
+        claim.begin = begin;
+        claim.end = end;
+        claim.external_id = external_id;
+        claim.releasing.store(false, std::memory_order_relaxed);
+        claim.map_it = {};
+        claim.foreign = true;
+        claim.indexed = false;
+        claim.in_overlap = false;
+        claim.has_reserved_map_node = false;
+        claim.published = true;
+        claim.shard = 0;
+        foreign_map_insert_noexcept(registry, claim);
+        if (already_foreign) {
+            registry.foreign_count.store(cur_foreign + 1, std::memory_order_release);
+        } else {
+            gate.committed = true;
+        }
+        backing.claim_node = node;
+        backing.claim_active = true;
+        return MGMEM_OK;
     } catch (const std::bad_alloc &) { return MGMEM_OUT_OF_MEMORY; }
     catch (...) { return MGMEM_PROVIDER_ERROR; }
 }
@@ -714,6 +747,7 @@ mgmem_status reserve_owned_claim(Backing &backing, bool foreign, uint8_t shard_i
             claim.end = 0;
             claim.external_id = 0;
             claim.releasing.store(false, std::memory_order_relaxed);
+            claim.map_it = {};
             claim.foreign = true;
             claim.indexed = false;
             claim.in_overlap = false;
@@ -734,13 +768,15 @@ mgmem_status reserve_owned_claim(Backing &backing, bool foreign, uint8_t shard_i
         claim.end = 0;
         claim.external_id = 0;
         claim.releasing.store(false, std::memory_order_relaxed);
+        claim.map_it = {};
         claim.foreign = false;
         claim.indexed = false;
         claim.in_overlap = false;
         claim.has_reserved_map_node = false;
         claim.published = false;
         claim.shard = s;
-        shard.claim_count.fetch_add(1, std::memory_order_release);
+        const size_t cur_count = shard.claim_count.load(std::memory_order_relaxed);
+        shard.claim_count.store(cur_count + 1, std::memory_order_seq_cst);
         backing.claim_node = node;
         backing.claim_active = true;
         return MGMEM_OK;
@@ -778,7 +814,7 @@ mgmem_status publish_owned_claim(const Backing &backing, void *data, u64 bytes, 
     if (!own.foreign) {
         auto &shard = registry.default_shards[own.shard];
         std::unique_lock<std::mutex> shard_lock(shard.mutex);
-        if (registry.foreign_count.load(std::memory_order_acquire) == 0) {
+        if (registry.foreign_count.load(std::memory_order_seq_cst) == 0) {
             unsafe_address = !range_valid;
             own.begin = begin;
             own.end = end;
@@ -798,50 +834,17 @@ mgmem_status publish_owned_claim(const Backing &backing, void *data, u64 bytes, 
         return unsafe_address ? MGMEM_PROVIDER_ERROR : MGMEM_OK;
     }
     std::lock_guard<std::mutex> foreign_lock(registry.foreign_mutex);
-    const bool already_foreign = registry.foreign_count.load(std::memory_order_relaxed) != 0;
-    auto commit_foreign = [&](bool conflicts, bool map_overlaps_any) noexcept -> mgmem_status {
-        unsafe_address = !range_valid || conflicts;
-        own.begin = begin;
-        own.end = end;
-        if (own.has_reserved_map_node) {
-            --registry.reserved_foreign_map_nodes;
-            own.has_reserved_map_node = false;
-        }
-        if (!unsafe_address && !map_overlaps_any) {
-            foreign_map_insert_noexcept(registry, own);
-        } else {
-            registry.overlap_claims.splice(registry.overlap_claims.end(), registry.foreign_claims, node);
-            own.in_overlap = true;
-            trim_foreign_map_spares(registry);
-        }
-        if (!own.published) {
-            own.published = true;
-            registry.foreign_count.fetch_add(1, std::memory_order_release);
-        }
-        return unsafe_address ? MGMEM_PROVIDER_ERROR : MGMEM_OK;
-    };
+    const size_t cur_foreign = registry.foreign_count.load(std::memory_order_relaxed);
+    const bool already_foreign = cur_foreign != 0;
+    const bool need_gate = !already_foreign && !own.published;
+    ForeignZeroToOneGate gate(registry.foreign_count, need_gate);
     bool map_overlaps_any = false;
-    bool conflicts = foreign_overlaps_live(registry, begin, end, &own, map_overlaps_any);
-    if (already_foreign) {
-        if (!conflicts) {
-            for (auto &shard : registry.default_shards) {
-                if (shard.claim_count.load(std::memory_order_acquire) == 0) continue;
-                std::lock_guard<std::mutex> shard_lock(shard.mutex);
-                for (const auto &claim : shard.claims) {
-                    if (!claim.releasing.load(std::memory_order_acquire) &&
-                        ranges_overlap(begin, end, claim)) {
-                        conflicts = true;
-                        break;
-                    }
-                }
-                if (conflicts) break;
-            }
-        }
-        return commit_foreign(conflicts, map_overlaps_any);
-    }
-    AllDefaultShardsLock shard_locks(registry);
+    bool conflicts = already_foreign && foreign_overlaps_live(registry, begin, end, &own, map_overlaps_any);
+    const auto shard_load_order = already_foreign ? std::memory_order_acquire : std::memory_order_seq_cst;
     if (!conflicts) {
-        for (const auto &shard : registry.default_shards) {
+        for (auto &shard : registry.default_shards) {
+            if (shard.claim_count.load(shard_load_order) == 0) continue;
+            std::lock_guard<std::mutex> shard_lock(shard.mutex);
             for (const auto &claim : shard.claims) {
                 if (!claim.releasing.load(std::memory_order_acquire) &&
                     ranges_overlap(begin, end, claim)) {
@@ -852,7 +855,29 @@ mgmem_status publish_owned_claim(const Backing &backing, void *data, u64 bytes, 
             if (conflicts) break;
         }
     }
-    return commit_foreign(conflicts, map_overlaps_any);
+    unsafe_address = !range_valid || conflicts;
+    own.begin = begin;
+    own.end = end;
+    if (own.has_reserved_map_node) {
+        --registry.reserved_foreign_map_nodes;
+        own.has_reserved_map_node = false;
+    }
+    if (!unsafe_address && !map_overlaps_any) {
+        foreign_map_insert_noexcept(registry, own);
+    } else {
+        registry.overlap_claims.splice(registry.overlap_claims.end(), registry.foreign_claims, node);
+        own.in_overlap = true;
+        trim_foreign_map_spares(registry);
+    }
+    // Always commit the foreign publication (even when unsafe_address places own
+    // into overlap_claims) so foreign_count stays >= 1 and default fast paths
+    // never bypass overlap_claims.
+    if (!own.published) {
+        own.published = true;
+        if (need_gate) gate.committed = true;
+        else registry.foreign_count.store(cur_foreign + 1, std::memory_order_release);
+    }
+    return unsafe_address ? MGMEM_PROVIDER_ERROR : MGMEM_OK;
 }
 
 // Fast-path default claim publish from a domain-local pre-allocated claim list
@@ -877,15 +902,17 @@ mgmem_status publish_default_claim_local(std::list<RangeClaim> &local_claim, Bac
     auto &own = *node;
     auto &shard = registry.default_shards[own.shard];
     std::unique_lock<std::mutex> shard_lock(shard.mutex);
-    if (registry.foreign_count.load(std::memory_order_acquire) == 0) {
+    const size_t prev_count = shard.claim_count.load(std::memory_order_relaxed);
+    shard.claim_count.store(prev_count + 1, std::memory_order_seq_cst);
+    if (registry.foreign_count.load(std::memory_order_seq_cst) == 0) {
         unsafe_address = !range_valid;
         own.begin = begin;
         own.end = end;
         own.published = true;
         shard.claims.splice(shard.claims.end(), local_claim, node);
-        shard.claim_count.fetch_add(1, std::memory_order_release);
         return unsafe_address ? MGMEM_PROVIDER_ERROR : MGMEM_OK;
     }
+    shard.claim_count.store(prev_count, std::memory_order_release);
     shard_lock.unlock();
     std::lock_guard<std::mutex> foreign_lock(registry.foreign_mutex);
     shard_lock.lock();
@@ -896,7 +923,8 @@ mgmem_status publish_default_claim_local(std::list<RangeClaim> &local_claim, Bac
     own.end = end;
     own.published = true;
     shard.claims.splice(shard.claims.end(), local_claim, node);
-    shard.claim_count.fetch_add(1, std::memory_order_release);
+    const size_t cur_count = shard.claim_count.load(std::memory_order_relaxed);
+    shard.claim_count.store(cur_count + 1, std::memory_order_release);
     return unsafe_address ? MGMEM_PROVIDER_ERROR : MGMEM_OK;
 }
 
@@ -914,16 +942,14 @@ void drop_claim(Backing &backing, std::list<RangeClaim> *return_default_spare = 
     if (node->foreign) {
         std::lock_guard<std::mutex> lock(registry.foreign_mutex);
         if (node->indexed) {
-            auto it = registry.foreign_map.find(node->begin);
-            if (it != registry.foreign_map.end() && it->second == &*node) {
-                auto handle = registry.foreign_map.extract(it);
-                const size_t spare_limit = std::min(registry.foreign_map_spares.capacity(),
-                    max_claim_spares + registry.reserved_foreign_map_nodes);
-                if (registry.foreign_map_spares.size() < spare_limit) {
-                    registry.foreign_map_spares.push_back(std::move(handle));
-                }
-            }
+            auto handle = registry.foreign_map.extract(node->map_it);
+            node->map_it = {};
             node->indexed = false;
+            const size_t spare_limit = std::min(registry.foreign_map_spares.capacity(),
+                max_claim_spares + registry.reserved_foreign_map_nodes);
+            if (registry.foreign_map_spares.size() < spare_limit) {
+                registry.foreign_map_spares.push_back(std::move(handle));
+            }
         }
         if (node->has_reserved_map_node) {
             --registry.reserved_foreign_map_nodes;
@@ -937,15 +963,18 @@ void drop_claim(Backing &backing, std::list<RangeClaim> *return_default_spare = 
         const bool was_published = node->published;
         node->in_overlap = false;
         node->published = false;
+        node->map_it = {};
         if (registry.foreign_spares.size() >= max_claim_spares) to_free.splice(to_free.end(), claims, node);
         else registry.foreign_spares.splice(registry.foreign_spares.end(), claims, node);
         if (was_published) {
-            registry.foreign_count.fetch_sub(1, std::memory_order_release);
+            const size_t cur_foreign = registry.foreign_count.load(std::memory_order_relaxed);
+            registry.foreign_count.store(cur_foreign - 1, std::memory_order_release);
         }
     } else {
         auto &shard = registry.default_shards[node->shard];
         std::lock_guard<std::mutex> lock(shard.mutex);
         node->published = false;
+        node->map_it = {};
         if (return_default_spare) {
             return_default_spare->splice(return_default_spare->end(), shard.claims, node);
         } else if (shard.spares.size() >= max_shard_spares) {
@@ -953,7 +982,8 @@ void drop_claim(Backing &backing, std::list<RangeClaim> *return_default_spare = 
         } else {
             shard.spares.splice(shard.spares.end(), shard.claims, node);
         }
-        shard.claim_count.fetch_sub(1, std::memory_order_release);
+        const size_t cur_count = shard.claim_count.load(std::memory_order_relaxed);
+        shard.claim_count.store(cur_count - 1, std::memory_order_release);
     }
     backing.claim_active = false;
     backing.claim_node = {};
@@ -961,10 +991,20 @@ void drop_claim(Backing &backing, std::list<RangeClaim> *return_default_spare = 
 } // namespace
 
 // Opaque core state grouped by hotness to keep lock, entry guards, counters,
-// handle tables, and Arena cursors on minimal cache lines. Explicit tail
-// padding separates adjacent domains without alignas(64) (avoids MSVC /W4 C4324).
+// handle tables, and Arena cursors on minimal cache lines. Placing the 144 B
+// cold zone before mutex isolates mutex from preceding heap allocations across
+// 128 B L2 spatial-prefetcher pairs without alignas(64) (avoids MSVC /W4 C4324).
 struct mgmem_domain {
-    // Hot zone 1: lock, entry guards, and identity.
+    // Leading 144 B cold zone: snapshot/import stats, provider table, condvar.
+    u64 page = 0;
+    u64 external_bytes = 0;
+    u64 external_count = 0;
+    u64 pending_import_bytes = 0;
+    u64 import_count = 0;
+    mgmem_provider_v1 provider{};
+    std::condition_variable changed;
+
+    // Hot zone 1: lock, entry guards, active drain waiter count, and identity.
     std::mutex mutex;
     uint32_t state = MGMEM_OPEN;
     uint32_t mode = MGMEM_SYSTEM;
@@ -972,7 +1012,7 @@ struct mgmem_domain {
     bool provider_poisoned = false;
     bool custom_provider = false;
     bool arena_search_valid = false;
-    uint32_t hot_pad_ = 0;
+    uint32_t drain_waiters = 0;
     u64 id = 0;
 
     // Hot zone 2: monotonic ID and hot accounting counters.
@@ -986,37 +1026,28 @@ struct mgmem_domain {
     u64 cumulative_requested = 0;
 
     // Hot zone 3: owner and lease tables.
-    AllocationTable allocations;
-    LeaseTable leases;
+    mgmem_detail::AllocationTable allocations;
+    mgmem_detail::LeaseTable leases;
 
     // Hot zone 4: Arena backing chain and first-fit cursors.
-    BackingList backing;
+    mgmem_detail::BackingList backing;
     // Earliest non-known-full Arena block (always stops at pending blocks).
-    BackingList::iterator arena_first_open;
+    mgmem_detail::BackingList::iterator arena_first_open;
     // A first-fit lower bound for requests with no smaller size or alignment.
     // Earlier blocks cannot regain space until reset or a pending publication.
-    BackingList::iterator arena_search;
+    mgmem_detail::BackingList::iterator arena_search;
     u64 arena_search_bytes = 0;
     u64 arena_search_alignment = 0;
     u64 generation = 1;
     u64 chunk_bytes = 0;
 
-    // Warm maintenance counters and per-domain spares.
+    // Warm maintenance counters, per-domain spares, and trailing cache guard.
     u64 pending = 0;
     u64 peak_bytes = 0;
     u64 provider_allocation_count = 0;
-    std::list<RangeClaim> claim_spares;
-    BackingList external_backing;
-
-    // Cold zone: snapshot/import stats, custom provider table, and drain condvar.
-    u64 page = 0;
-    u64 external_bytes = 0;
-    u64 external_count = 0;
-    u64 pending_import_bytes = 0;
-    u64 import_count = 0;
-    mgmem_provider_v1 provider{};
-    std::condition_variable changed;
-    unsigned char tail_cache_pad_[48]{};
+    std::list<mgmem_detail::RangeClaim> claim_spares;
+    mgmem_detail::BackingList external_backing;
+    unsigned char tail_cache_pad_[64]{};
 };
 
 namespace {
@@ -1024,7 +1055,7 @@ namespace {
 // while holding the domain mutex so ordinary retirement never wakes waiters.
 void mark_provider_poisoned(mgmem_domain &domain) noexcept {
     domain.provider_poisoned = true;
-    if (domain.state == MGMEM_CLOSING) domain.changed.notify_all();
+    if (domain.state == MGMEM_CLOSING && domain.drain_waiters != 0) domain.changed.notify_all();
 }
 
 void invalidate_arena_search(mgmem_domain &domain) noexcept {
@@ -1048,6 +1079,7 @@ mgmem_status reserve_default_claim_local(mgmem_domain &domain, u64 alloc_id,
         claim.end = 0;
         claim.external_id = 0;
         claim.releasing.store(false, std::memory_order_relaxed);
+        claim.map_it = {};
         claim.foreign = false;
         claim.indexed = false;
         claim.in_overlap = false;
@@ -1178,7 +1210,7 @@ MGMEM_NOINLINE mgmem_status reclaim_standalone(mgmem_domain &domain, Backing *ba
     // Destroy detached Backing node outside domain.mutex.
     detached.clear();
     lock.lock();
-    if (!returned_claim.empty()) {
+    if (!returned_claim.empty() && domain.claim_spares.size() < max_domain_claim_spares) {
         domain.claim_spares.splice(domain.claim_spares.end(), returned_claim);
     }
     if (success) {
@@ -1190,6 +1222,10 @@ MGMEM_NOINLINE mgmem_status reclaim_standalone(mgmem_domain &domain, Backing *ba
     }
     else mark_provider_poisoned(domain);
     --domain.pending;
+    if (!returned_claim.empty()) {
+        lock.unlock();
+        returned_claim.clear();
+    }
     return success ? MGMEM_OK : MGMEM_PROVIDER_ERROR;
 }
 
@@ -1200,17 +1236,26 @@ mgmem_status reclaim_all(mgmem_domain &domain, std::unique_lock<std::mutex> &loc
     if (domain.provider_poisoned) return MGMEM_PROVIDER_ERROR;
     domain.allocations.release_storage();
     domain.leases.release_storage();
-    BackingList detached;
     invalidate_arena_search(domain);
     domain.arena_first_open = domain.backing.end();
+    if (domain.backing.empty() && domain.external_backing.empty() && domain.claim_spares.empty()) {
+        if (closing) {
+            domain.state = MGMEM_CLOSED;
+            if (domain.drain_waiters != 0) domain.changed.notify_all();
+        }
+        return MGMEM_OK;
+    }
+    BackingList detached;
     detached.splice_all(domain.backing);
     detached.splice_all(domain.external_backing);
     std::list<RangeClaim> spares_to_free;
-    spares_to_free.splice(spares_to_free.end(), domain.claim_spares);
+    if (!domain.claim_spares.empty()) {
+        spares_to_free.splice(spares_to_free.end(), domain.claim_spares);
+    }
     domain.maintenance = true;
     ++domain.pending;
     lock.unlock();
-    spares_to_free.clear();
+    if (!spares_to_free.empty()) spares_to_free.clear();
     u64 released = 0;
     u64 external_released = 0, external_count_released = 0;
     bool success = true;
@@ -1233,7 +1278,7 @@ mgmem_status reclaim_all(mgmem_domain &domain, std::unique_lock<std::mutex> &loc
         mark_provider_poisoned(domain);
     } else if (closing) {
         domain.state = MGMEM_CLOSED;
-        domain.changed.notify_all();
+        if (domain.drain_waiters != 0) domain.changed.notify_all();
     }
     return success ? MGMEM_OK : MGMEM_PROVIDER_ERROR;
 }
@@ -1342,7 +1387,7 @@ MGMEM_NOINLINE mgmem_status allocate_new_backing(
         deallocate_backing(domain, failed_node.front(), want_spare ? &returned_claim : nullptr);
     failed_node.clear();
     lock.lock();
-    if (!returned_claim.empty()) {
+    if (!returned_claim.empty() && domain.claim_spares.size() < max_domain_claim_spares) {
         domain.claim_spares.splice(domain.claim_spares.end(), returned_claim);
     }
     domain.reserved_bytes -= capacity;
@@ -1351,6 +1396,10 @@ MGMEM_NOINLINE mgmem_status allocate_new_backing(
         mark_provider_poisoned(domain);
         domain.backing_bytes += capacity;
         status = MGMEM_PROVIDER_ERROR;
+    }
+    if (!returned_claim.empty()) {
+        lock.unlock();
+        returned_claim.clear();
     }
     return status;
 }
@@ -1797,13 +1846,22 @@ mgmem_status mgmem_domain_begin_close_v1(mgmem_domain *domain) {
 mgmem_status mgmem_domain_drain_v1(mgmem_domain *domain, u64 timeout_ms) {
     if (!domain) return MGMEM_INVALID_ARGUMENT;
     std::chrono::steady_clock::time_point deadline{};
-    if (!compute_drain_deadline(timeout_ms, deadline)) return MGMEM_OVERFLOW;
+    if (timeout_ms != 0 && !compute_drain_deadline(timeout_ms, deadline)) return MGMEM_OVERFLOW;
     return guarded([&]() -> mgmem_status {
         std::unique_lock<std::mutex> lock(domain->mutex);
         if (domain->state == MGMEM_OPEN) return MGMEM_INVALID_ARGUMENT;
         if (domain->state == MGMEM_CLOSED) return MGMEM_OK;
         if (domain->provider_poisoned) return MGMEM_PROVIDER_ERROR;
         if (timeout_ms == 0) return MGMEM_TIMEOUT;
+        if (domain->drain_waiters == (std::numeric_limits<uint32_t>::max)()) return MGMEM_OVERFLOW;
+        // Declared after lock so --drain_waiters always executes while holding domain->mutex.
+        struct DrainWaiterGuard {
+            uint32_t &waiters;
+            explicit DrainWaiterGuard(uint32_t &w) noexcept : waiters(w) { ++waiters; }
+            ~DrainWaiterGuard() noexcept { --waiters; }
+            DrainWaiterGuard(const DrainWaiterGuard &) = delete;
+            DrainWaiterGuard &operator=(const DrainWaiterGuard &) = delete;
+        } waiter(domain->drain_waiters);
         if (!domain->changed.wait_until(lock, deadline, [&] {
                 return domain->state == MGMEM_CLOSED || domain->provider_poisoned;
             })) return MGMEM_TIMEOUT;
@@ -1831,7 +1889,8 @@ mgmem_status mgmem_domain_destroy_v1(mgmem_domain *domain) {
         {
             std::lock_guard<std::mutex> lock(domain->mutex);
             if (domain->state != MGMEM_CLOSED || !quiet(*domain) ||
-                domain->backing_bytes != 0 || domain->provider_poisoned)
+                domain->backing_bytes != 0 || domain->provider_poisoned ||
+                domain->drain_waiters != 0)
                 return MGMEM_BUSY;
             domain->maintenance = true;
             has_provider = domain->custom_provider;

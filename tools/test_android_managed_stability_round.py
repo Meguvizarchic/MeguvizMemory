@@ -13,6 +13,7 @@ from argparse import Namespace
 import json
 from pathlib import Path
 import secrets
+import tempfile
 import unittest
 from unittest import mock
 
@@ -419,8 +420,11 @@ class MonitorTests(unittest.TestCase):
 class EndToEndFakeTests(unittest.TestCase):
     """Exercise orchestration through mocks only; never invoke ADB or a device."""
     def setUp(self):
-        self.root = subject.ROOT / 'build' / ('stability-orchestration-fixture-' + secrets.token_hex(8))
-        self.root.mkdir(parents=True, exist_ok=False)
+        build_dir = subject.ROOT / 'build'
+        build_dir.mkdir(exist_ok=True)
+        temp = tempfile.TemporaryDirectory(prefix='stability-orchestration-fixture-', dir=build_dir)
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
         self.plan = {'scope': 'fixture', 'device': {'api': 33, 'abi': 'arm64-v8a', 'page_bytes': 4096},
                      'apk_sha256': subject.sha(b'fixture-apk'), 'run_id': RUN_ID,
                      'duration_ms': DURATION, 'outer_seconds': 1020, 'poll_seconds': 5,

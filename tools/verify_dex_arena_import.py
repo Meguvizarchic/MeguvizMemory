@@ -58,11 +58,12 @@ def main():
             'executable_local_runtime_shadows_selected')
     env = dict(os.environ)
     search_path = 'PATH' if os.name == 'nt' else 'LD_LIBRARY_PATH'
-    env[search_path] = str(args.runtime_dir.resolve()) + os.pathsep + env.get(search_path, '')
+    existing_search = env.get(search_path, '')
+    env[search_path] = str(args.runtime_dir.resolve()) + (os.pathsep + existing_search if existing_search else '')
 
     def execute(exe, variant, case):
         proc = subprocess.run([str(exe.resolve()), str(args.input.resolve()), '--variant', variant, '--case', case],
-                              env=env, capture_output=True, text=True, timeout=120)
+                              env=env, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=120)
         require(proc.returncode == 0 and not proc.stderr.strip(), 'consumer_failed_' + variant + '_' + case)
         result = json.loads(proc.stdout)
         require(result.get('state') == 'PASS' and result.get('success') is True and
@@ -121,7 +122,7 @@ def main():
                               'Runtime identity is the selected file hash, not independent loaded-image attestation.',
                               'Library paths and input are not published.']}
     args.receipt.parent.mkdir(parents=True, exist_ok=True)
-    args.receipt.write_text(json.dumps(result, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    args.receipt.write_text(json.dumps(result, ensure_ascii=False, indent=2) + '\n', encoding='utf-8', newline='\n')
     print(json.dumps({'state': result['state'], 'arena_cases': len(runs), 'baseline_cases': 1}))
 
 

@@ -114,6 +114,66 @@ class ManagedProbeBuilderTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'candidate_source_identity_mismatch'):
                 subject.candidate_inputs(candidate, evidence, 'arm64-v8a')
 
+    def test_aar_license_closure_positive_and_negative(self):
+        import struct
+        abi = 'arm64-v8a'
+        elf = bytearray(512); elf[:4] = b'\x7fELF'; elf[4] = 2; elf[5] = 1
+        struct.pack_into('<HH', elf, 16, 3, 183)
+        struct.pack_into('<Q', elf, 32, 64); struct.pack_into('<Q', elf, 40, 128)
+        struct.pack_into('<HH', elf, 54, 56, 1); struct.pack_into('<HHH', elf, 58, 64, 2, 1)
+        struct.pack_into('<IIQQQQQQ', elf, 64, 1, 5, 0, 0, 0, 128, 128, 16384)
+        names = b'\x00.shstrtab\x00'; elf[320:320 + len(names)] = names
+        struct.pack_into('<IIQQQQIIQQ', elf, 192, 1, 3, 0, 0, 320, len(names), 0, 0, 1, 0)
+        elf_bytes = bytes(elf)
+        rules = (subject.ROOT / 'adapters/android/consumer-rules.pro').read_bytes()
+        local_records = {}
+        for klass in subject.NATIVE_CLASSES:
+            rel = subject.common.JAVA_BASE + klass + '.java'
+            local_records[rel] = subject.common.file_identity(subject.ROOT / rel)
+
+        def make_zip(entries):
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, 'w') as zf:
+                for k, v in entries.items():
+                    zf.writestr(k, v)
+            return buf.getvalue()
+
+        def build_inputs(root, aar_entries):
+            aar = make_zip(aar_entries)
+            sdk = make_zip({'lib/libmgmem.so': elf_bytes, 'lib/libmgmem_pressure_jni.so': elf_bytes})
+            source = {'source_lock_sha256': 'a' * 64, 'local_source_set_sha256': 'b' * 64,
+                      'local_source_count': len(local_records), 'local_source_records': local_records}
+            cand = root / 'candidate.zip'
+            cand.write_bytes(make_zip({f'android/{abi}/MeguvizMemory.aar': aar,
+                                       f'android/{abi}/MeguvizMemory-sdk.zip': sdk,
+                                       'SOURCE.json': json.dumps(source).encode('utf-8')}))
+            record = {'state': 'PASS_SCOPED_ENGINEERING_CANDIDATES', 'source_commit': 'c' * 40,
+                      'source_lock_sha256': 'a' * 64, 'source_set_sha256': 'b' * 64,
+                      'source_record_count': len(local_records),
+                      'android': {'sha256': subject.digest(cand.read_bytes()), 'profiles': {
+                          abi: {'aar_sha256': subject.digest(aar), 'sdk_sha256': subject.digest(sdk)}}}}
+            ev = root / 'evidence.json'; ev.write_text(json.dumps(record), encoding='utf-8')
+            return cand, ev
+
+        base_aar = {'AndroidManifest.xml': b'<manifest/>', 'R.txt': b'', 'classes.jar': b'jar',
+                    'proguard.txt': rules, 'META-INF/NOTICE-LLVM.txt': b'llvm',
+                    'META-INF/LICENSE': b'agpl', 'META-INF/LICENSE-APACHENC': b'apache',
+                    'META-INF/NOTICE': b'notice', f'jni/{abi}/libmgmem.so': elf_bytes,
+                    f'jni/{abi}/libmgmem_pressure_jni.so': elf_bytes}
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            cand, ev = build_inputs(root, base_aar)
+            parsed = subject.candidate_inputs(cand, ev, abi)
+            self.assertEqual(parsed[5], b'jar')
+            missing = {k: v for k, v in base_aar.items() if k != 'META-INF/LICENSE-APACHENC'}
+            cand, ev = build_inputs(root, missing)
+            with self.assertRaisesRegex(ValueError, 'aar_closure_invalid'):
+                subject.candidate_inputs(cand, ev, abi)
+            extra = {**base_aar, 'META-INF/EXTRA': b'x'}
+            cand, ev = build_inputs(root, extra)
+            with self.assertRaisesRegex(ValueError, 'aar_closure_invalid'):
+                subject.candidate_inputs(cand, ev, abi)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -7,7 +7,7 @@ find_package(MeguvizMemory CONFIG REQUIRED)
 target_link_libraries(my_app PRIVATE MeguvizMemory::mgmem)
 ```
 
-默认构建安装共享库。若希望将核心静态链接进单一可执行文件，可在构建核心时加上 `-DBUILD_SHARED_LIBS=OFF`。需要在多个动态库之间传递句柄的程序必须共用同一份运行库；句柄仅在其来源运行库的本次加载期间有效。
+默认构建安装共享库。若希望将核心静态链接进单一可执行文件，可在构建核心时加上 `-DBUILD_SHARED_LIBS=OFF`；需注意静态归档 `libmgmem.a`（Windows 为 `mgmem.lib`）为 C++17 实现，纯 C 消费方若静态链接 `MeguvizMemory::mgmem` 须在 CMake 中启用 CXX 链接器（例如 `project(... LANGUAGES C CXX)`）或改用默认共享库构建。需要在多个动态库之间传递句柄的程序必须共用同一份运行库；句柄仅在其来源运行库的本次加载期间有效。
 
 ## 运行图像示例
 

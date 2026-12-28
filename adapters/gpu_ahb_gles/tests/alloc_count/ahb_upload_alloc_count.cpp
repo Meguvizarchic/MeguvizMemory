@@ -88,8 +88,9 @@ void *operator new[](std::size_t n, const std::nothrow_t &) noexcept {
     if (p) note_alloc(n);
     return p;
 }
-void operator delete(void *p) noexcept { std::free(p); }
-void operator delete[](void *p) noexcept { std::free(p); }
+// Unsized delete lacks the allocation byte count; record the free event only.
+void operator delete(void *p) noexcept { if (p) note_free(0); std::free(p); }
+void operator delete[](void *p) noexcept { if (p) note_free(0); std::free(p); }
 void operator delete(void *p, std::size_t n) noexcept { if (p) note_free(n); std::free(p); }
 void operator delete[](void *p, std::size_t n) noexcept { if (p) note_free(n); std::free(p); }
 
@@ -177,7 +178,7 @@ struct Fixture {
         mgmem_borrow_v1 view{}; CHECK(mgmem_borrow_acquire_v1(domain, owner, 0, 64, MGMEM_WRITE, &view) == MGMEM_OK);
         std::memset(view.data, 0x5a, 64); CHECK(mgmem_borrow_release_v1(domain, view.lease) == MGMEM_OK);
         lease.info.header = MGC_HEADER_INIT(MgcLeaseInfo);
-        lease.info.width = 4; lease.info.height = 4; lease.info.row_stride_bytes = 32;
+        lease.info.width = 4; lease.info.height = 4; lease.info.row_stride_bytes = 16;
         lease.info.capacity_bytes = lease.info.byte_length = 64; lease.info.access = MGC_ACCESS_WRITE; lease.info.format = MGC_FORMAT_RGBA8;
         desc.memory = domain; desc.allocation = owner; desc.length = 64; desc.source_stride = 16;
         desc.width = desc.height = 4; desc.write_lease = &lease; desc.on_error = on_error;

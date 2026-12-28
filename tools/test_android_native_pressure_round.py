@@ -13,6 +13,7 @@ from pathlib import Path
 import secrets
 import subprocess
 import sys
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -96,8 +97,11 @@ class FakeDevice:
 
 class NativePressureRoundTests(unittest.TestCase):
     def setUp(self):
-        self.work = runner.ROOT / 'build' / ('native-pressure-fake-' + secrets.token_hex(12))
-        self.work.mkdir(parents=True, exist_ok=False)
+        build_dir = runner.ROOT / 'build'
+        build_dir.mkdir(exist_ok=True)
+        temp = tempfile.TemporaryDirectory(prefix='native-pressure-fake-', dir=build_dir)
+        self.addCleanup(temp.cleanup)
+        self.work = Path(temp.name)
 
     def test_report_contract_and_nonterminal_rejection(self):
         self.assertEqual(runner.parse_report(output(), 0), PASS)

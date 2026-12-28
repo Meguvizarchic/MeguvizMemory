@@ -12,7 +12,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import secrets
+import tempfile
 import unittest
 from unittest import mock
 
@@ -37,8 +37,9 @@ class ConsumerPreparationTests(unittest.TestCase):
     def setUp(self):
         build = subject.ROOT / 'build'
         build.mkdir(exist_ok=True)
-        self.base = build / ('dex-consumer-contract-' + secrets.token_hex(12))
-        self.base.mkdir()
+        self.temp = tempfile.TemporaryDirectory(prefix='dex-consumer-contract-', dir=build)
+        self.addCleanup(self.temp.cleanup)
+        self.base = Path(self.temp.name)
         self.source = self.base / 'source'
         self.source.mkdir()
         self.out = self.base / 'out'

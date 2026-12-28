@@ -58,7 +58,7 @@ def run(args):
                            '--max-events', '10000', '--timeout-seconds', '120']
                 if provider != 'direct': command += ['--core', str(core)]
                 if close: command.append('--close-race')
-                proc = subprocess.run(command, capture_output=True, text=True, timeout=180, check=False)
+                proc = subprocess.run(command, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=180, check=False)
                 assert proc.returncode == 0, (provider, layout, close, proc.stderr)
                 result = json.loads(proc.stdout)
                 assert result['state'] == 'PASS_BOUND_TRACE_FUNCTIONAL_REPLAY' and result['input_origin'] == 'SYNTHETIC'
@@ -69,7 +69,7 @@ def run(args):
                 assert details['core_use'] == ('NOT_APPLICABLE' if provider == 'direct' else 'REQUESTED_EXPLICIT_SHARED_CORE')
                 positive.append(target)
 
-    base = next(p for p in positive if json.loads((p/'capture-receipt.json').read_text())['provider'] == 'arena')
+    base = next(p for p in positive if json.loads((p/'capture-receipt.json').read_text(encoding='utf-8'))['provider'] == 'arena')
     original_trace = (base/'events/events.txt').read_bytes()
     original_input = (base/'input.ppm').read_bytes()
     original_receipt = json.loads((base/'capture-receipt.json').read_text(encoding='utf-8'))
@@ -147,9 +147,9 @@ def run(args):
             negative += 1
 
     for provider in ('direct', 'arena'):
-        selected = next(p for p in positive if json.loads((p/'capture-receipt.json').read_text())['provider'] == provider)
-        capture_info = json.loads((selected/'capture-receipt.json').read_text())
-        worker_report = json.loads((selected/'replay.stdout').read_text())
+        selected = next(p for p in positive if json.loads((p/'capture-receipt.json').read_text(encoding='utf-8'))['provider'] == provider)
+        capture_info = json.loads((selected/'capture-receipt.json').read_text(encoding='utf-8'))
+        worker_report = json.loads((selected/'replay.stdout').read_text(encoding='utf-8'))
         replay_parameters = (capture_info['trace_sha256'], capture_info['input_sha256'], provider,
                              capture_info['layout'], capture_info['frames'], capture_info['close_race'],
                              worker_report['checksum'], None if provider == 'direct' else replay.file_hash(core, replay.MAX_CORE))

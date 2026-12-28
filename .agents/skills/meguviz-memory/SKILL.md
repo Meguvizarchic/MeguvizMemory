@@ -63,7 +63,7 @@ if (domain.allocate(4096, owner) == MGMEM_OK) {
 ```java
 try (ManagedMemoryDomain.Allocation slot = domain.allocate(4096, 16)) {
     try (ManagedMemoryDomain.Lease w = slot.borrowWrite()) {
-        w.withDirectBuffer(buf -> { buf.order(ByteOrder.nativeOrder()); /* 仅回调内有效 */ });
+        w.withDirectBuffer(buf -> { buf.order(ByteOrder.nativeOrder()); /* 仅回调内有效；withDirectBuffer 声明 throws Exception */ });
     }
     try (ManagedMemoryDomain.Lease dst = otherSlot.borrowWrite();
          ManagedMemoryDomain.Lease src = slot.borrowRead()) {
@@ -77,9 +77,9 @@ if (domain.state() == ManagedMemoryDomain.CLOSED) domain.forgetClosed();
 
 ### 3. 生命周期、所有权与回退铁律
 
-- **释放与等待线程**：最后一次 `owner`/`lease` 释放、`mgmem_domain_collect_v1`、`mgmem_domain_destroy_v1` 与 `awaitClosed(timeout > 0)` 可能同步执行 provider 回收，必须安排在允许阻塞的工作线程，严禁在主线程或完成回调线程执行。纯 C 域关闭严格按 `begin_close` → `collect` → `drain` → `destroy` 顺序。
+- **释放与等待线程**：最后一次 `owner`/`lease` 释放、`mgmem_domain_collect_v1`、`mgmem_domain_destroy_v1` 以及压力适配器的 `awaitClosed(timeout > 0)`（属 `MemoryPressureAdapter` / `ManagedPressureBackend` / `NativePressureBackend`；`ManagedMemoryDomain` 通过轮询 `state()` 观察关闭）可能同步执行 provider 回收，必须安排在允许阻塞的工作线程，严禁在主线程或完成回调线程执行。纯 C 域关闭严格按 `begin_close` → `collect` → `drain` → `destroy` 顺序。
 - **未初始化与视图边界**：原生 C/C++ 分配内容**未初始化**；Android `ManagedMemoryDomain.allocate` 会同步清零；原生向 Java 注册借用（`mgmem_android_borrow_register_v1`）须先初始化全部范围并传 `MGMEM_ANDROID_BORROW_INITIALIZED`。`withDirectBuffer` 交付的 `ByteBuffer` 及切片在回调退出后失效；`copyTo` 与 `write` 单次上限为 `1 MiB`（`1024 * 1024` 字节）。
-- **外部导入与隔离态**：外部导入的 `managing_runtime_origin` 必须等于 `mgmem_runtime_origin_v1()`；同一物理 backing 只交给一个运行库，且 `external_id` 全局唯一。一旦 checked 释放或托管关闭返回 `MGMEM_PROVIDER_ERROR` / `QUARANTINED`，**禁止重试释放**，保留域及回调上下文并停止新操作。
+- **外部导入与隔离态**：外部导入的 `managing_runtime_origin` 必须等于 `mgmem_runtime_origin_v1()`；同一物理 backing 只交给一个运行库，且 `external_id` 全局唯一。一旦 checked 释放或托管关闭返回 `MGMEM_PROVIDER_ERROR` / `QUARANTINED`，**禁止重试释放**，保留域及回调上下文并停止新操作；若 `mgmem_domain_destroy_v1` 或 `mgmem_pressure_destroy_v1`/`v2` 因 `release` 回调抛异常返回 `MGMEM_PROVIDER_ERROR`，对象句柄已被消费，同样**禁止重试 `destroy`**。
 - **平滑回退**：回退时仅停止向新策略分配或新建域，让存量域按原 `owner`/`lease` 路径自然结束，禁止通过超时强行释放仍被借用的内存。
 
 > **按需深入阅读**：完整 CMake Target、Maven 坐标、头文件与 API 签名见 [API 与模块速查](references/api-and-modules.md)；存量写法对照、生命周期规则与排障清单见 [迁移对照与排障](references/migration-patterns.md)。
@@ -88,7 +88,7 @@ if (domain.state() == ManagedMemoryDomain.CLOSED) domain.forgetClosed();
 
 1. **消费方行为与边界验证**：
    - 用原有真实输入对比迁移前后的输出字节；逐一核验失败路径：超出预算拒绝（`MGMEM_OUT_OF_BUDGET`）、任务取消或拒收时 lease 归还、`withDirectBuffer` 回调外拒访、关闭顺序先释放后收尾。
-   - 若启用 Arena，采集真实运行快照（`mgmem_snapshot_v1`）与影子预测对比：
+   - 若启用 Arena，通过 `mgmem_domain_snapshot_v1` 采集真实运行快照（`mgmem_snapshot_v1`）与影子预测对比：
      `python tools/snapshot_feedback.py --shadow shadow-<site>.json --snapshot snapshot.json --mode arena`
 2. **本库宿主自检参考命令**（Windows MSVC 环境先经 `tools/host-build.cmd` 或已配置 toolchain）：
    - 核心与测试：`cmake -S . -B build/core -DCMAKE_BUILD_TYPE=Release && cmake --build build/core --config Release && ctest --test-dir build/core -C Release --output-on-failure`

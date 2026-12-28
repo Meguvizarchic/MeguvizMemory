@@ -61,7 +61,7 @@ host_pe_executable_sections_missing host_pe_export_invalid host_pe_export_missin
 host_pe_forwarded_or_empty_export host_pe_test_export host_pressure_declarations_missing
 host_pressure_declarations_unparseable host_pressure_export_missing host_probe_path_invalid
 host_published_identity_mismatch host_readback_missing host_sdk_changed_during_validation
-host_sdk_header_mismatch host_sdk_headers_missing host_sdk_member_missing host_sdk_unexpected_member
+host_sdk_header_mismatch host_sdk_headers_missing host_sdk_license_mismatch host_sdk_member_missing host_sdk_unexpected_member
 host_source_changed_during_build host_static_changed_during_validation host_static_contract_changed
 host_static_debug_remains host_static_input_changed host_symlink_cycle host_symlink_dangling host_symlink_path
 host_symlink_target host_tar_member_missing host_tar_member_short host_tar_too_large host_tool_missing
@@ -79,7 +79,8 @@ elf_changed_during_validation elf_dynamic_or_relocations_changed elf_load_change
 elf_not_16k_load_aligned elf_wrong_abi invalid_elf java_sources_invalid jni_core_dependency
 jni_generated_header_missing jni_target_consumer_dependency_mismatch jni_target_export_format_mismatch
 jni_target_imported_path_mismatch jni_unexpected_dependency keep_rule_missing llvm_notice_missing
-published_identity_mismatch required_class_missing sdk_header_mismatch sdk_notice_mismatch sdk_static_mismatch
+published_identity_mismatch required_class_missing sdk_header_mismatch sdk_license_apachenc_mismatch
+sdk_license_mismatch sdk_license_notice_mismatch sdk_notice_mismatch sdk_static_mismatch
 sdk_symlink sdk_unexpected_or_missing_member static_changed_during_validation static_debug_section_remains
 stripped_section_allocated stripped_section_loaded toolchain_changed toolchain_file_missing
 invalid_needed invalid_source_path invalid_tool_step java_native_declarations jni_export_missing
@@ -109,9 +110,9 @@ HOST_STEPS = frozenset({
 RUNNER_FAILURE_CODES = frozenset('''
 build_dist_different_filesystems builder_result_mismatch candidate_already_exists candidate_binary_mismatch
 candidate_consumer_identity_mismatch candidate_consumer_mismatch candidate_consumer_receipt_mismatch
-candidate_core_link_mismatch candidate_elf_abi_mismatch candidate_header_mismatch candidate_member_set_mismatch
-candidate_metadata_missing candidate_notice_mismatch candidate_scope_mismatch candidate_source_lock_mismatch
-candidate_source_manifest_mismatch candidate_toolchain_mismatch checkout_commit_mismatch checkout_not_clean
+candidate_core_link_mismatch candidate_elf_abi_mismatch candidate_header_mismatch candidate_license_mismatch
+candidate_member_set_mismatch candidate_metadata_missing candidate_notice_mismatch candidate_scope_mismatch
+candidate_source_lock_mismatch candidate_source_manifest_mismatch candidate_toolchain_mismatch checkout_commit_mismatch checkout_not_clean
 checkout_root_mismatch ci_work_already_exists complete_llvm_tool_directory_missing duplicate_archive_name
 duplicate_json_key duplicate_source_name export_readback_mismatch git_command_failed github_hosted_linux_required
 github_workspace_mismatch input_not_regular_file input_size_limit invalid_commit_sha invalid_json_constant
@@ -758,13 +759,17 @@ def validate_candidate(data, markers, lock_bytes, work):
     cmake_names = {'sdk/lib/cmake/MeguvizMemory/' + name for name in (
         'MeguvizMemoryConfig.cmake', 'MeguvizMemoryConfigVersion.cmake',
         'MeguvizMemoryTargets.cmake', 'MeguvizMemoryTargets-release.cmake')}
+    license_names = {'sdk/share/MeguvizMemory/licenses/' + name for name in ('LICENSE', 'LICENSE-APACHENC', 'NOTICE')}
     expected_files = {'README.md', 'NOTICE-LLVM.txt', 'SOURCE.json', 'MANIFEST.json',
-                      core_name, jni_name, pressure_name, jar_name} | cmake_names | {
+                      core_name, jni_name, pressure_name, jar_name} | cmake_names | license_names | {
                           'sdk/include/mgmem/' + name for name in expected_headers}
     require(set(files) == expected_files and set(links) == {'sdk/lib/libmgmem.so', 'sdk/lib/libmgmem.so.1'},
             'candidate_member_set_mismatch')
     require(records.get('third_party_notices/llvm-NOTICE.txt') == common.ident(files['NOTICE-LLVM.txt']),
             'candidate_notice_mismatch')
+    for name in ('LICENSE', 'LICENSE-APACHENC', 'NOTICE'):
+        require(records.get(name) == common.ident(files['sdk/share/MeguvizMemory/licenses/' + name]),
+                'candidate_license_mismatch')
     # CMake may link the unversioned name directly or through the SONAME.
     # Both are safe only when each chain ends at this archive's one core.
     for start in ('sdk/lib/libmgmem.so', 'sdk/lib/libmgmem.so.1'):

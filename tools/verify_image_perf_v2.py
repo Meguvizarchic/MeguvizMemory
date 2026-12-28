@@ -54,17 +54,21 @@ def main():
     parser.add_argument('--receipt',type=Path,required=True)
     args=parser.parse_args()
     executable=args.exe.resolve()
-    assert executable.is_file()
+    if not executable.is_file():
+        raise RuntimeError(f'missing executable: {executable}')
     args.out_dir.mkdir(parents=True,exist_ok=True)
     env=dict(os.environ)
     if args.runtime_dir:
-        env['PATH']=str(args.runtime_dir.resolve())+os.pathsep+env.get('PATH','')
+        runtime_str=str(args.runtime_dir.resolve())
+        env_key='PATH' if os.name=='nt' else 'LD_LIBRARY_PATH'
+        existing=env.get(env_key,'')
+        env[env_key]=runtime_str+(os.pathsep+existing if existing else '')
     rows=[]
     fixtures=[]
 
     def run(label, source, provider, layout, extra=(), pgm=None, expected_sum=None, width=None, height=None, error=None):
         command=[str(executable),str(source),'--provider',provider,'--layout',layout,'--frames','3',*map(str,extra)]
-        result=subprocess.run(command,capture_output=True,text=True,env=env,timeout=30)
+        result=subprocess.run(command,capture_output=True,text=True,encoding='utf-8',errors='replace',env=env,timeout=30)
         native=json.loads(result.stdout)
         checks={'stdout_is_single_json':True,'stderr_empty':not result.stderr.strip(),
                 'source_final_released':native['source_final_released'] is True,
@@ -97,7 +101,8 @@ def main():
                 checks['byte_exact_output']=target.read_bytes()==pgm
         rows.append({'case':label,'provider':provider,'layout':layout,'exit_code':result.returncode,
                      'native':native,'checks':checks,'status':'PASS' if all(checks.values()) else 'FAIL'})
-        assert all(checks.values()),(label,checks,native)
+        if not all(checks.values()):
+            raise RuntimeError(f'image perf check failed: {(label,checks,native)}')
 
     for width,height in DIMENSIONS:
         name=f'{width}x{height}'

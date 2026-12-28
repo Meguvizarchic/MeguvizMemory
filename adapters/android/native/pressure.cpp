@@ -58,16 +58,23 @@ bool compute_drain_deadline(uint64_t timeout_ms, std::chrono::steady_clock::time
     using milliseconds = std::chrono::milliseconds;
     using clock = std::chrono::steady_clock;
     const auto now = clock::now();
-    const auto remaining = clock::time_point::max() - now;
-    auto max_ms = std::chrono::duration_cast<milliseconds>(clock::duration::max() / 4).count();
-    const auto remaining_ms = std::chrono::duration_cast<milliseconds>(remaining).count();
-    if (remaining_ms < max_ms) max_ms = remaining_ms;
+    const auto max_tp = (clock::time_point::max)();
+    auto max_ms = std::chrono::duration_cast<milliseconds>((clock::duration::max)() / 4).count();
+    if (now > clock::time_point{}) {
+        const auto remaining_ms = std::chrono::duration_cast<milliseconds>(max_tp - now).count();
+        if (remaining_ms < max_ms) max_ms = remaining_ms;
+    }
     if constexpr (sizeof(std::time_t) <= 4) {
-        const int64_t now_sec = std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch()).count();
-        const int64_t limit_sec = static_cast<int64_t>(std::numeric_limits<int32_t>::max()) - 1;
-        const int64_t clamped_now = now_sec < 0 ? 0 : now_sec;
-        const int64_t safe_sec = clamped_now >= limit_sec ? 0 : limit_sec - clamped_now;
-        const int64_t safe_ms = safe_sec * 1000;
+        auto clamp_sec_ms = [](int64_t now_sec) noexcept -> int64_t {
+            constexpr int64_t limit_sec = static_cast<int64_t>((std::numeric_limits<int32_t>::max)()) - 1;
+            const int64_t clamped_now = now_sec < 0 ? 0 : now_sec;
+            const int64_t safe_sec = clamped_now >= limit_sec ? 0 : limit_sec - clamped_now;
+            return safe_sec * 1000;
+        };
+        const int64_t steady_sec = std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch()).count();
+        const int64_t sys_sec = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        const int64_t safe_ms = (std::min)(clamp_sec_ms(steady_sec), clamp_sec_ms(sys_sec));
         if (safe_ms < max_ms) max_ms = safe_ms;
     }
     if (max_ms < 0 || timeout_ms > static_cast<uint64_t>(max_ms)) return false;
@@ -150,7 +157,7 @@ void increment_atomic(std::atomic<uint64_t> &counter, mgmem_pressure_controller 
             control->saturated.store(true, std::memory_order_release);
             return;
         }
-        if (counter.compare_exchange_weak(n, n + 1, std::memory_order_relaxed)) return;
+        if (counter.compare_exchange_weak(n, n + 1, std::memory_order_release, std::memory_order_relaxed)) return;
     }
     // Do not spin indefinitely on the submit path. Counters are explicitly
     // marked inexact if extreme contention prevents this bounded update.
@@ -413,7 +420,7 @@ mgmem_status mgmem_pressure_drain_v1(mgmem_pressure_controller *control, uint64_
     if (!control) return MGMEM_INVALID_ARGUMENT;
     if (control->mode != 1) return MGMEM_UNSUPPORTED;
     std::chrono::steady_clock::time_point deadline{};
-    if (!compute_drain_deadline(timeout_ms, deadline)) return MGMEM_OVERFLOW;
+    if (timeout_ms != 0 && !compute_drain_deadline(timeout_ms, deadline)) return MGMEM_OVERFLOW;
     try {
         std::unique_lock<std::mutex> lock(control->mutex);
         if (control->state == MGMEM_OPEN) return MGMEM_INVALID_ARGUMENT;
@@ -624,12 +631,14 @@ mgmem_status mgmem_pressure_snapshot_v2_get(mgmem_pressure_controller *control,
             value.apply_sequence = control->applied_sequence; value.events_accepted = control->sequence;
             value.events_applied = control->applied_events; value.events_failed = control->failed_events;
             value.events_cancelled = control->cancelled_events;
-            value.events_busy = control->busy_events.load(std::memory_order_relaxed);
+            // Read critical_busy before busy with acquire so weak-memory CPUs
+            // cannot observe critical_busy > busy when unsaturated.
+            value.events_critical_busy = control->critical_busy_events.load(std::memory_order_acquire);
+            value.events_busy = control->busy_events.load(std::memory_order_acquire);
             value.trim_attempts = control->attempts; value.trim_successes = control->successes;
             value.trim_busy = control->deferred; value.trim_failures = control->trim_failures;
-            value.events_critical_busy = control->critical_busy_events.load(std::memory_order_relaxed);
             value.results_evicted = control->results_evicted;
-            // Read saturated after the relaxed atomic counters with acquire so any
+            // Read saturated after the atomic counters with acquire so any
             // saturation/contention drop affecting them is observed consistently.
             value.counters_saturated = control->saturated.load(std::memory_order_acquire) ? 1u : 0u;
         }
@@ -656,7 +665,7 @@ mgmem_status mgmem_pressure_drain_v2(mgmem_pressure_controller *control, uint64_
     if (!control) return MGMEM_INVALID_ARGUMENT;
     if (control->mode != 2) return MGMEM_UNSUPPORTED;
     std::chrono::steady_clock::time_point deadline{};
-    if (!compute_drain_deadline(timeout_ms, deadline)) return MGMEM_OVERFLOW;
+    if (timeout_ms != 0 && !compute_drain_deadline(timeout_ms, deadline)) return MGMEM_OVERFLOW;
     try {
         std::unique_lock<std::mutex> lock(control->mutex);
         if (control->state == MGMEM_OPEN) return MGMEM_INVALID_ARGUMENT;

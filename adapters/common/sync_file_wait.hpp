@@ -13,20 +13,18 @@
 #include <chrono>
 #include <climits>
 #include <cstdint>
+#if !defined(_WIN32)
+#include <fcntl.h>
 #include <linux/sync_file.h>
 #include <poll.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
-#if !defined(_WIN32)
-#include <fcntl.h>
-#endif
 
 namespace mgmem_detail {
 inline void close_fd(int fd) noexcept {
     if (fd >= 0) (void)::close(fd);
 }
 
-#if !defined(_WIN32)
 inline int dup_fd_cloexec(int fd) noexcept {
     if (fd < 0) return -1;
 #if defined(F_DUPFD_CLOEXEC)
@@ -35,7 +33,18 @@ inline int dup_fd_cloexec(int fd) noexcept {
     return ::dup(fd);
 #endif
 }
+
+inline int call_ioctl(int fd, unsigned long request, void *data) noexcept {
+#if defined(__ANDROID__)
+#if defined(BIONIC_IOCTL_NO_SIGNEDNESS_OVERLOAD)
+    return ::ioctl(fd, static_cast<int>(request), data);
+#else
+    return ::ioctl(fd, static_cast<unsigned int>(request), data);
 #endif
+#else
+    return ::ioctl(fd, request, data);
+#endif
+}
 
 /* Legacy Android sync UAPI predates Linux 4.7. Fixed header and ioctl number
  * match AOSP libsync; the kernel may append point records. */
@@ -43,6 +52,7 @@ struct legacy_fence_info { uint32_t length; char name[32]; int32_t status; };
 struct legacy_fence_buffer { legacy_fence_info header; uint8_t data[4096 - sizeof(legacy_fence_info)]; };
 static_assert(sizeof(legacy_fence_info) == 40 && sizeof(legacy_fence_buffer) == 4096, "legacy sync UAPI layout");
 constexpr unsigned long legacy_info_ioctl = _IOWR(SYNC_IOC_MAGIC, 2, legacy_fence_info);
+static_assert(legacy_info_ioctl <= UINT32_MAX, "legacy sync ioctl request must fit in 32 bits");
 
 /* A non-blocking status query for a caller-owned, stable sync-file fd. This
  * does not call poll: 0 means confirmed success, 1 means still active,
@@ -72,7 +82,7 @@ int sync_file_probe_impl(int fd, Ioctl inspect) noexcept {
 
 inline int sync_file_probe(int fd) noexcept {
     return sync_file_probe_impl(fd,
-        [](int value, unsigned long request, void *data) { return ::ioctl(value, request, data); });
+        [](int value, unsigned long request, void *data) { return call_ioctl(value, request, data); });
 }
 
 /* fd is borrowed. -1 is already satisfied; 0 means confirmed successful
@@ -85,7 +95,7 @@ int sync_file_wait_impl(int fd, int timeout_ms, Now now, Poll poll_once, Ioctl i
     if (fd < -1 || timeout_ms < -1) return -1;
     if (fd == -1) return 0;
     using time_point = decltype(now());
-    const auto deadline = timeout_ms >= 0 ? now() + std::chrono::milliseconds(timeout_ms) : time_point::max();
+    const auto deadline = timeout_ms >= 0 ? now() + std::chrono::milliseconds(timeout_ms) : (time_point::max)();
     int remaining = timeout_ms;
     for (;;) {
         pollfd p{fd, POLLIN, 0};
@@ -133,7 +143,8 @@ inline int sync_file_wait(int fd, int timeout_ms) noexcept {
     return sync_file_wait_impl(fd, timeout_ms,
         [] { return std::chrono::steady_clock::now(); },
         [](pollfd *p, int count, int timeout) { return ::poll(p, static_cast<nfds_t>(count), timeout); },
-        [](int value, unsigned long request, void *data) { return ::ioctl(value, request, data); });
+        [](int value, unsigned long request, void *data) { return call_ioctl(value, request, data); });
 }
 }
+#endif // !defined(_WIN32)
 #endif

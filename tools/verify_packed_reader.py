@@ -52,10 +52,18 @@ def last_json(text):
     return json.loads(next(line for line in reversed(text.splitlines()) if line.startswith("{")))
 
 
+def require(condition, reason):
+    if not condition:
+        raise RuntimeError(reason)
+
+
 def external_head(path):
-    result = subprocess.run(["git", "-c", "safe.directory=" + path.resolve().as_posix(),
-                             "-C", str(path), "rev-parse", "HEAD"], capture_output=True,
-                            text=True, timeout=10, check=False)
+    try:
+        result = subprocess.run(["git", "-c", "safe.directory=" + path.resolve().as_posix(),
+                                 "-C", str(path), "rev-parse", "HEAD"], capture_output=True,
+                                text=True, encoding="utf-8", errors="replace", timeout=10, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
     return result.stdout.strip() if result.returncode == 0 else None
 
 
@@ -86,10 +94,11 @@ def main():
              production, java_tests], ROOT)
     output, _ = command([java, "-ea", "-cp", classes, "PackedReaderTests"], ROOT)
     java_summary = last_json(output)
-    assert java_summary["status"] == "PASS"
+    require(java_summary.get("status") == "PASS", "java_contracts_not_pass")
     bytecode, _ = command([javap, "-classpath", classes, "-c", "-p",
                             "io.github.jichuo1.meguviz.memory.packed.PackedDanmakuReader"], ROOT)
-    assert not re.search(r"ElemSignal|ArrayList|Integer\.valueOf|java/lang/Integer", bytecode)
+    require(not re.search(r"ElemSignal|ArrayList|Integer\.valueOf|java/lang/Integer", bytecode),
+            "forbidden_bytecode_allocation_reference")
     new_classes = sorted(set(re.findall(r"\bnew\s+#[0-9]+\s+// class ([^\s]+)", bytecode)))
     oracle_summary, oracle_inputs = None, []
     head_before = external_head(args.bil_source) if not args.java_only else None
@@ -101,14 +110,14 @@ def main():
         sources = []
         for name, expected in ORACLE_FILES.items():
             path = args.bil_source / PACKAGE / name
-            assert path.is_file() and sha(path) == expected, "real oracle source drift:" + name
+            require(path.is_file() and sha(path) == expected, "real oracle source drift:" + name)
             destination = oracle_dir / name
             destination.write_bytes(path.read_bytes())
             sources.append(destination)
             oracle_inputs.append({"repository": "Bilibili_Innocent_Lab", "path": PACKAGE + "/" + name,
                                   "bytes": path.stat().st_size, "sha256": expected})
         stdlibs = sorted(args.kotlin_lib.glob("kotlin-stdlib-*.jar"))
-        assert len(stdlibs) == 1, "unique existing kotlin stdlib required"
+        require(len(stdlibs) == 1, "unique existing kotlin stdlib required")
         compile_cp = str(classes) + os.pathsep + str(stdlibs[0])
         command([java, "-cp", str(args.kotlin_lib / "*"), "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
                  "-no-stdlib", "-no-reflect", "-jvm-target", "11", "-classpath", compile_cp,
@@ -116,15 +125,16 @@ def main():
         output, _ = command([java, "-ea", "-cp", compile_cp,
                              "com.Bilibili_Innocent_Lab.xposedmodule.hook.feature.danmakuwire.PackedOracleTestsKt"], ROOT)
         oracle_summary = last_json(output)
-        assert oracle_summary["status"] == "PASS"
+        require(oracle_summary.get("status") == "PASS", "kotlin_oracle_not_pass")
         for name, expected in ORACLE_FILES.items():
-            assert sha(args.bil_source / PACKAGE / name) == expected, "external oracle changed during validation"
+            require(sha(args.bil_source / PACKAGE / name) == expected, "external oracle changed during validation")
     head_after = external_head(args.bil_source) if not args.java_only else None
     jar = build / "meguviz-memory-packed-reader-0.1.0.jar"
     package_classes = classes / "io/github/jichuo1/meguviz/memory/packed"
     expected_classes = {"PackedDanmakuReader.class", "PackedDanmakuReader$BudgetExceededException.class",
                         "PackedDanmakuReader$Decision.class", "PackedDanmakuReader$ScanProvider.class"}
-    assert {p.name for p in package_classes.glob("*.class")} == expected_classes, "unexpected stale production class; choose a fresh build directory"
+    require({p.name for p in package_classes.glob("*.class")} == expected_classes,
+            "unexpected stale production class; choose a fresh build directory")
     with zipfile.ZipFile(jar, "w", zipfile.ZIP_DEFLATED) as archive:
         for path in sorted(package_classes.glob("*.class")):
             entry = zipfile.ZipInfo(path.relative_to(classes).as_posix(), (1980, 1, 1, 0, 0, 0))
@@ -132,8 +142,9 @@ def main():
             entry.external_attr = 0o644 << 16
             archive.writestr(entry, path.read_bytes())
     with zipfile.ZipFile(jar) as archive:
-        assert archive.testzip() is None
-        assert all(name.startswith("io/github/jichuo1/meguviz/memory/packed/") for name in archive.namelist())
+        require(archive.testzip() is None, "jar_crc_verification_failed")
+        require(all(name.startswith("io/github/jichuo1/meguviz/memory/packed/") for name in archive.namelist()),
+                "unexpected_jar_member_path")
     receipt = {
         "schema_version": 1, "scope": "STANDALONE_JVM_PACKED_READER_FUNCTIONAL_ONLY",
         "status": "PASS", "production_dependencies_added": [], "BIL_modified": False,
@@ -147,7 +158,7 @@ def main():
                                "ElemSignal_ArrayList_Integer_boxing_references": False,
                                "scope": "Static bytecode structure; not an allocation profile"},
         "sources": [{"path": p.relative_to(ROOT).as_posix(), "sha256": sha(p)}
-                    for p in (production, java_tests, ROOT / "tests/packed/PackedOracleTests.kt", Path(__file__))],
+                    for p in (production, java_tests, ROOT / "tests/packed/PackedOracleTests.kt", Path(__file__).resolve())],
         "jar": {"path": jar.relative_to(ROOT).as_posix(), "bytes": jar.stat().st_size, "sha256": sha(jar),
                 "contents": "Production Java class/nested classes only; oracle/tests/Kotlin runtime excluded"},
         "attribution": "ORDINARY_CONSUMER_OBJECT_MATERIALIZATION_AVOIDANCE_NOT_MEMORY_GAIN",

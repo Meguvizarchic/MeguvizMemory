@@ -60,7 +60,7 @@ struct Domain {
     u64 inflight = 0, owners = 0, pins = 0;
     bool ready = false, destroying = false;
     bool worker_started = false;
-    bool pressure_worker_started = false, pressure_cleanup_owned = false;
+    bool pressure_cleanup_owned = false;
     std::atomic<bool> claimed{false};
     std::atomic<bool> emergency{false};
     mgmem_pressure_controller *pressure = nullptr;
@@ -739,6 +739,8 @@ extern "C" JNIEXPORT jlong JNICALL JNI_NAME(nativeAttachPressure)(JNIEnv *, jcla
         d = domain_for(id); Operation op(d, false); if (!op.admitted) return failed(op.status);
         {
             std::lock_guard<std::mutex> lock(d->mutex);
+            if (d->emergency.load(std::memory_order_acquire) || d->state == QUARANTINED)
+                return failed(MGMEM_PROVIDER_ERROR);
             if (d->state != OPEN) return failed(MGMEM_IS_CLOSED);
             if ((d->pressure_phase != PRESSURE_NONE && d->pressure_phase != PRESSURE_CLOSED) || d->direct_budget_calls)
                 return failed(MGMEM_BUSY);
@@ -750,7 +752,12 @@ extern "C" JNIEXPORT jlong JNICALL JNI_NAME(nativeAttachPressure)(JNIEnv *, jcla
         wait_test_gate(pressure_attach_gate);
 #endif
         if (!reserve(registry().pins, max_pins)) {
-            { std::lock_guard<std::mutex> lock(d->mutex); d->pressure_phase = PRESSURE_NONE; }
+            std::unique_ptr<PressureFinalState> stale_final;
+            {
+                std::lock_guard<std::mutex> lock(d->mutex);
+                d->pressure_phase = PRESSURE_NONE;
+                stale_final = std::move(d->pressure_final);
+            }
             d->changed.notify_all(); return failed(managed_pin_limit);
         }
         try { pin = new LeasePin(d); }
@@ -774,9 +781,9 @@ extern "C" JNIEXPORT jlong JNICALL JNI_NAME(nativeAttachPressure)(JNIEnv *, jcla
         std::unique_ptr<PressureFinalState> stale_final;
         {
             std::lock_guard<std::mutex> lock(d->mutex);
+            stale_final = std::move(d->pressure_final);
             if (status == MGMEM_OK) {
                 d->pressure = controller;
-                stale_final = std::move(d->pressure_final);
                 quarantined = d->emergency.load(std::memory_order_acquire) || d->state == QUARANTINED;
                 closing = quarantined || d->state != OPEN;
                 d->pressure_phase = closing ? PRESSURE_CLOSING : PRESSURE_OPEN;
@@ -792,16 +799,24 @@ extern "C" JNIEXPORT jlong JNICALL JNI_NAME(nativeAttachPressure)(JNIEnv *, jcla
             return failed(MGMEM_PROVIDER_ERROR);
         }
         if (attaching && d) {
-            try { std::lock_guard<std::mutex> lock(d->mutex); d->pressure_phase = PRESSURE_NONE; }
-            catch (...) { quarantine(d, MGMEM_PROVIDER_ERROR); return failed(MGMEM_PROVIDER_ERROR); }
+            std::unique_ptr<PressureFinalState> stale_final;
+            try {
+                std::lock_guard<std::mutex> lock(d->mutex);
+                d->pressure_phase = PRESSURE_NONE;
+                stale_final = std::move(d->pressure_final);
+            } catch (...) { quarantine(d, MGMEM_PROVIDER_ERROR); return failed(MGMEM_PROVIDER_ERROR); }
             d->changed.notify_all();
         }
         return failed(MGMEM_OUT_OF_MEMORY);
     } catch (...) {
         if (entered || pin) quarantine(d, MGMEM_PROVIDER_ERROR);
         else if (attaching && d) {
-            try { std::lock_guard<std::mutex> lock(d->mutex); d->pressure_phase = PRESSURE_NONE; }
-            catch (...) { quarantine(d, MGMEM_PROVIDER_ERROR); }
+            std::unique_ptr<PressureFinalState> stale_final;
+            try {
+                std::lock_guard<std::mutex> lock(d->mutex);
+                d->pressure_phase = PRESSURE_NONE;
+                stale_final = std::move(d->pressure_final);
+            } catch (...) { quarantine(d, MGMEM_PROVIDER_ERROR); }
             d->changed.notify_all();
         }
         return failed(MGMEM_PROVIDER_ERROR);
@@ -950,7 +965,6 @@ extern "C" JNIEXPORT jint JNICALL JNI_NAME(nativePressureBeginClose)(JNIEnv *, j
         d->pressure_cleanup_owned = true;
         try { d->pressure_worker = std::thread(pressure_close_worker, d); }
         catch (...) { d->pressure_cleanup_owned = false; registry().workers.fetch_sub(1); return MGMEM_OUT_OF_MEMORY; }
-        d->pressure_worker_started = true;
         return MGMEM_OK;
     } catch (...) { quarantine(d, MGMEM_PROVIDER_ERROR); return MGMEM_PROVIDER_ERROR; }
 }

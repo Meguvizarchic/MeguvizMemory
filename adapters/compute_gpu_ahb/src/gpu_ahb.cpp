@@ -9,6 +9,7 @@
 #include <mgmem/gpu_ahb.h>
 #include <meguviz/compute_android.h>
 #include "../../common/compute_status.hpp"
+#include <limits>
 #include <new>
 
 #if defined(MGMEM_GPU_AHB_TESTING)
@@ -92,7 +93,10 @@ extern "C" mgmem_gpu_ahb_result mgmem_gpu_ahb_begin(mgmem_domain *domain,
     if (!mgmem_detail::valid_compute_header(info.header, sizeof(info)) ||
         info.access != MGC_ACCESS_WRITE || info.format != MGC_FORMAT_RGBA8 ||
         !info.width || !info.height || !info.capacity_bytes || info.byte_offset ||
-        info.byte_length != info.capacity_bytes || info.row_stride_bytes < uint64_t(info.width) * 4) {
+        info.byte_length != info.capacity_bytes ||
+        info.row_stride_bytes < uint64_t(info.width) * 4 ||
+        info.row_stride_bytes > (std::numeric_limits<uint64_t>::max)() / info.height ||
+        info.row_stride_bytes * info.height > info.capacity_bytes) {
         result.status = MGMEM_UNSUPPORTED;
         return result;
     }
@@ -150,7 +154,7 @@ extern "C" mgmem_status mgmem_gpu_ahb_publish(mgmem_gpu_ahb *p, int32_t fd, int3
 
 /* Private bridge hook: only the optional guarded uploader supplies a Pack
  * registration function. The old SDK path never references a new Pack symbol. */
-#if defined(__GNUC__)
+#if defined(__GNUC__) && !defined(_WIN32)
 #define MGMEM_GUARD_PRIVATE __attribute__((visibility("hidden")))
 #else
 #define MGMEM_GUARD_PRIVATE
@@ -205,5 +209,7 @@ extern "C" mgmem_status mgmem_gpu_ahb_cancel(mgmem_gpu_ahb **pending, int32_t *o
     if (p->state != mgmem_gpu_ahb::reserved) return MGMEM_BUSY;
     *out = mgc_android_set_acquire_fence(p->lease, p->ready_fd);
     if (*out != MGC_SUCCESS) return mgmem_detail::translate_compute_status(*out);
+    close_fd(p->ready_fd);
+    p->ready_fd = -1;
     return finish(pending);
 }

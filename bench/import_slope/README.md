@@ -18,25 +18,30 @@ claims and succeeds (no early-exit rejection). Differences between levels
 isolate the per-claim slope from the constant import cost.
 
 Preset build time (importing the background into an empty domain) is also
-recorded. Under a linear marginal cost it must grow quadratically, which
-cross-checks the probe slope independently of the probe loop.
+recorded to cross-check scaling independently of the probe loop.
 
-Timing is `std::chrono::steady_clock`; on this machine its tick is 100 ns,
-so the 0-background median sits on the one-tick floor and the mean is the
-resolved baseline there. Defaults: 200 warmup probes, then 5 rounds of 2000
-probes per level (10000 samples per level).
+Timing is `std::chrono::steady_clock`; on hosts with a coarse 100 ns tick the
+0-background median can sit on the tick floor. Defaults: 200 warmup probes,
+then 5 rounds of 2000 probes per level (10000 samples per level).
 
 ```text
-tools\host-build.cmd -S bench\import_slope -B build\import-slope-bin -DCMAKE_PREFIX_PATH=D:\DevArea\MeguvizMemory\install\p0-host -DCMAKE_BUILD_TYPE=Release
-tools\host-build.cmd --build build\import-slope-bin --config Release --parallel 2
-set PATH=D:\DevArea\MeguvizMemory\install\p0-host\bin;%PATH%
-build\import-slope-bin\Release\mgmem_import_slope.exe [--probes N] [--rounds N] [--warmup-probes N]
+# Cross-platform (pass --config Release on multi-config generators):
+cmake -S bench/import_slope -B build/import-slope-bin -DCMAKE_PREFIX_PATH=<INSTALL_PREFIX> -DCMAKE_BUILD_TYPE=Release
+cmake --build build/import-slope-bin --config Release --parallel 2
+<BIN>/mgmem_import_slope [--probes N] [--rounds N] [--warmup-probes N]
 ```
 
-## Results (2026-11-18, i7-13790F, install/p0-host mgmem.dll, ABI 1.1)
+## Historical Snapshot (2026-11-18, pre-1.2.2, ABI 1.1, Windows)
 
-Three fresh processes, defaults. Raw JSON kept locally under
-`build/import-slope-run{1,2,3}.json`.
+> **Superseded**: The table and reading below record a historical pre-1.2.2
+> ABI 1.1 Windows run captured before the linear `range_claims` list scan was
+> replaced by indexed/sharded claim tracking (`range_claims` no longer exists
+> in `src/`). Do **not** use the `~2.85 ns/claim` or `~47 us` figures as
+> current `HEAD` behavior; run fresh benchmarks against an installed 1.2.2+
+> prefix (per `bench/protocol.json`) for current scaling.
+
+Three fresh processes, defaults (raw JSON files were kept locally only and
+are not committed).
 
 | background live imports | probe import p50 (ns) | probe import mean (ns) | preset build (ms) |
 |---|---|---|---|
@@ -52,32 +57,18 @@ Slope of one added import, from p50 differences (ns per live claim):
 | 1024 -> 16384 | 2.86 | 2.90 | 2.82 |
 | 0 -> 16384 | 2.86 | 2.90 | 2.81 |
 
-Probe release p50 stayed at the 100 ns tick floor at every level (release
-drops one known claim node; it does not scale). Round p50s inside a level
-varied by at most ~6%.
+Probe release p50 stayed at the 100 ns tick floor at every level.
 
-## Reading
+## Historical Reading (Superseded)
 
-- The marginal import cost is affine: ~0.11 us constant + ~2.85 ns per live
-  claim (all live claims in the loaded runtime, source: the linear
-  `range_claims` list scan in `claim_range`). The two measured segments
-  agree within 3% in every run, so a single slope describes 0..16384.
-- Preset builds match the quadratic accumulation of that slope within
-  0.81x-1.26x (fresh node allocation and table growth make builds deviate
-  from the steady-state probe model), confirming the scaling order by a
-  second route.
-- Thresholds from the fitted line: one import reaches 1 us at ~310 live
-  imports, 10 us at ~3.5k, 100 us at ~35k. Building N live imports from
-  empty reaches 10 ms at ~2.6k, 100 ms at ~8.4k, 1 s at ~26k (measured:
-  16k took 0.42-0.48 s). The scan also runs under the runtime-global range
-  mutex, so at 16k live claims each import holds that mutex for ~47 us.
-- Worth optimizing only if a real workload holds thousands of live imports
-  (or imports in bulk): below ~300 live imports the marginal cost is
-  sub-microsecond. An interval structure keyed by address (plus an
-  external-id hash) would remove the linear term; nothing in the measured
-  range suggests superlinear per-claim behavior.
+The earlier ABI 1.1 conclusion (`~0.11 us + ~2.85 ns` per live claim from the
+linear `range_claims` scan, `~47 us` mutex hold at 16k imports, and the
+proposal to add an address-keyed interval structure) is **obsolete** because
+`src/` has already replaced `range_claims` with indexed/sharded claim
+tracking. Re-measure against current `HEAD` before making optimization or
+capacity decisions.
 
 Not measured: overlap-rejection cost (early exit depends on hit position),
 arena-mode imports, checked imports, concurrent importers contending on the
-range mutex, and any Android/product shape. `performance_qualified` is
+claim locks, and any Android/product shape. `performance_qualified` is
 false; this is a synthetic scaling observation, not a qualification.

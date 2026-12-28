@@ -39,4 +39,4 @@
 
 托管状态和核心状态分时采样。`activeAllocations` 包含 `Allocation` 已关闭但仍有 `Lease` 存活的条目。返回 `null` 表示快照暂时不可用，字段为 `-1` 表示数值超出 Java `long` 有符号范围；调用 `forgetClosed()` 之后再读快照可能抛异常。元数据、Java 对象、线程栈和进程 RSS 需另外观测。
 
-每份 JNI 运行库最多可登记 `1,024` 个域、`65,536` 个分配、`65,536` 个租约和 `65,536` 个关闭保护记录，最多同时运行 `32` 个清理 worker；单个 Java 域同时报告的操作上限为 `65,536`。通过 `ManagedException.status()`（状态码 `256`–`260`）可区分登记配额耗尽与底层存储预算不足。`pendingManagedOperations()` 仅统计当前 Java 域仍在报告中的操作；`runtimeCounts()` 包含创建中、回收中和隔离态条目；`javaQuarantineSignals()` 为当前类加载器累计的保守隔离信号数。
+每份 JNI 运行库最多可登记 `1,024` 个域、`65,536` 个分配、`65,536` 个租约和 `65,536` 个关闭保护记录，最多同时运行 `32` 个清理 worker；单个 Java 域同时报告的操作上限为 `65,536`。通过 `ManagedMemoryDomain.ManagedException.status()`（状态码 `256`–`260`）可区分登记配额耗尽与底层存储预算不足。`pendingManagedOperations()` 仅统计当前 Java 域仍在报告中的操作；`runtimeCounts()` 包含创建中、回收中和隔离态条目；`javaQuarantineSignals()` 为当前类加载器累计的保守隔离信号数。

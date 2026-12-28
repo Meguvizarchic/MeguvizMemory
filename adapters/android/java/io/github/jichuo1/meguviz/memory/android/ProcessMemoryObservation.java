@@ -11,8 +11,10 @@ package io.github.jichuo1.meguviz.memory.android;
 import android.os.Debug;
 import android.os.SystemClock;
 import java.io.BufferedReader;
-import java.io.FileReader;
+import java.io.FileInputStream;
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 
 /** Own-process observations, in Android kB units, separately from domain bytes.
  * No other process, application payload, absolute path or energy estimate is read. */
@@ -28,7 +30,8 @@ public final class ProcessMemoryObservation {
     public static ProcessMemoryObservation capture() {
         long rss = -1, pss = -1, dirty = -1;
         String rssReason = null, androidReason = null;
-        try (BufferedReader reader = new BufferedReader(new FileReader("/proc/self/status"))) {
+        try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(new FileInputStream("/proc/self/status"), StandardCharsets.US_ASCII))) {
             String line;
             while ((line = reader.readLine()) != null) {
                 if (!line.startsWith("VmRSS:")) continue;

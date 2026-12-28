@@ -17,7 +17,7 @@
 # else
 #  define MGMEM_API __declspec(dllimport)
 # endif
-#elif defined(__GNUC__)
+#elif !defined(_WIN32) && defined(__GNUC__) && !defined(MGMEM_STATIC)
 # define MGMEM_API __attribute__((visibility("default")))
 #else
 # define MGMEM_API
@@ -225,9 +225,9 @@ MGMEM_API mgmem_status mgmem_checked_mul_v1(uint64_t a, uint64_t b, uint64_t *ou
 MGMEM_API mgmem_status mgmem_checked_round_up_v1(uint64_t bytes, uint64_t alignment, uint64_t *out);
 MGMEM_API mgmem_status mgmem_domain_create_v1(const mgmem_domain_options_v1 *options, mgmem_domain **out);
 /* Rejects bytes == 0 or non-power-of-two alignment with INVALID_ARGUMENT and
- * values exceeding SIZE_MAX with OVERFLOW. Alignments below sizeof(void *) are
- * raised to sizeof(void *); custom providers receive the effective alignment on
- * both allocate and deallocate. */
+ * bytes exceeding PTRDIFF_MAX or alignment exceeding SIZE_MAX with OVERFLOW.
+ * Alignments below sizeof(void *) are raised to sizeof(void *); custom
+ * providers receive the effective alignment on both allocate and deallocate. */
 MGMEM_API mgmem_status mgmem_allocate_v1(mgmem_domain *domain, uint64_t bytes, uint64_t alignment, mgmem_handle_v1 *out);
 MGMEM_API mgmem_status mgmem_import_external_v1(mgmem_domain *domain,
     const mgmem_external_buffer_v1 *buffer, mgmem_handle_v1 *out);
@@ -266,7 +266,8 @@ MGMEM_API mgmem_status mgmem_borrow_release_v1(mgmem_domain *domain, mgmem_handl
 /* reset: arena only, no live allocation/lease/pending operation; rewind retained blocks.
  * trim: no live allocation/lease/pending operation; return all backing to origin.
  * begin_close: nonblocking; existing leases/releases remain valid.
- * collect: synchronous final cleanup, CLOSING and quiet only; run on a cleanup worker.
+ * collect: synchronous final cleanup, CLOSING and quiet only (idempotent OK if
+ * already CLOSED); run on a cleanup worker.
  * drain: only waits for CLOSED, never runs callbacks; timeout 0 polls; timeout_ms
  * exceeding the steady-clock bound returns OVERFLOW. A worker must call collect
  * after all allocations/leases finish. Never wait on your own lease.

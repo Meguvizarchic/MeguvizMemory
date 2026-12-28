@@ -44,33 +44,45 @@ def find_cmake_tools():
     raise SystemExit("cmake/ctest not found on PATH and no Visual Studio bundled CMake located")
 
 
-CMAKE, CTEST, VCVARS = find_cmake_tools()
-BASE_ENV = dict(os.environ)
-if VCVARS and sys.platform == "win32":
-    # Import the vcvars environment once; running CMake through `cmd /c`
-    # string concatenation would split ;-separated prefix lists.
-    out = subprocess.run(["cmd", "/c", 'call "%s" >nul 2>&1 && set' % VCVARS],
-                         capture_output=True, text=True)
-    for line in out.stdout.splitlines():
-        if "=" in line:
-            key, value = line.split("=", 1)
-            # Windows environment keys are case-insensitive; keep exactly one
-            # spelling or the child process may see a PATH without our dirs.
-            for existing in list(BASE_ENV):
-                if existing.lower() == key.lower():
-                    del BASE_ENV[existing]
-            BASE_ENV[key] = value
+def init_tools():
+    cmake, ctest, vcvars = find_cmake_tools()
+    base_env = dict(os.environ)
+    if vcvars and sys.platform == "win32":
+        if any(ch in vcvars for ch in '&|<>^%"\r\n'):
+            raise SystemExit("unsafe characters in vcvars64.bat path")
+        # Import the vcvars environment once; running CMake through `cmd /c`
+        # string concatenation would split ;-separated prefix lists.
+        out = subprocess.run(["cmd", "/c", 'call "%s" >nul 2>&1 && set' % vcvars],
+                             capture_output=True, text=True, encoding="utf-8",
+                             errors="replace", timeout=60, check=False)
+        if out.returncode != 0:
+            raise SystemExit("vcvars64.bat failed with exit code %d" % out.returncode)
+        for line in out.stdout.splitlines():
+            if "=" in line:
+                key, value = line.split("=", 1)
+                # Windows environment keys are case-insensitive; keep exactly one
+                # spelling or the child process may see a PATH without our dirs.
+                for existing in list(base_env):
+                    if existing.lower() == key.lower():
+                        del base_env[existing]
+                base_env[key] = value
+    return cmake, ctest, base_env
 
 
 def run(argv, log_path, env=None, timeout=900):
     """Run one command, tee output to a log, return (exit_code, seconds)."""
     log_path.parent.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
-    with open(log_path, "w", encoding="utf-8", errors="replace") as log:
+    with open(log_path, "w", encoding="utf-8", errors="replace", newline="\n") as log:
         log.write("+ %s\n" % " ".join(argv))
-        proc = subprocess.run(argv, stdout=log, stderr=subprocess.STDOUT,
-                              env=env, timeout=timeout)
-    return proc.returncode, time.monotonic() - started
+        log.flush()
+        try:
+            proc = subprocess.run(argv, stdout=log, stderr=subprocess.STDOUT,
+                                  env=env, timeout=timeout, check=False)
+            return proc.returncode, time.monotonic() - started
+        except subprocess.TimeoutExpired:
+            log.write("\n[TIMEOUT after %ds]\n" % timeout)
+            return 124, time.monotonic() - started
 
 
 def tail(path, lines=30):
@@ -81,13 +93,34 @@ def tail(path, lines=30):
     return "\n".join(text[-lines:])
 
 
-def count_tests(build_dir, env):
-    proc = subprocess.run([CTEST, "--test-dir", str(build_dir), "-C", "Release", "-N"],
-                          capture_output=True, text=True, env=env)
+def count_tests(ctest, build_dir, env):
+    try:
+        proc = subprocess.run([ctest, "--test-dir", str(build_dir), "-C", "Release", "-N"],
+                              capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", env=env, timeout=60, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return -1
+    if proc.returncode != 0:
+        return -1
     for line in proc.stdout.splitlines():
         if "Total Tests:" in line:
             return int(line.rsplit(":", 1)[1].strip())
     return -1
+
+
+def _prepend_env_paths(env, key, dirs, case_insensitive=False):
+    dirs = [d for d in dirs if d]
+    if not dirs:
+        return
+    if case_insensitive:
+        old = next((v for k, v in env.items() if k.lower() == key.lower()), "")
+        for existing in list(env):
+            if existing.lower() == key.lower():
+                del env[existing]
+    else:
+        old = env.get(key, "")
+    prefix = os.pathsep.join(dirs)
+    env[key] = prefix + (os.pathsep + old if old else "")
 
 
 def main():
@@ -104,15 +137,18 @@ def main():
     ap.add_argument("--receipt", help="write a JSON receipt to this path")
     args = ap.parse_args()
 
+    cmake, ctest, base_env = init_tools()
+
     build_root = (ROOT / args.build_root).resolve()
     install_root = build_root / "install"
     logs = build_root / "logs"
     only = set(args.only.split(",")) if args.only else None
 
     def precheck(prefix, package, origin):
-        cfg = Path(prefix) / "lib/cmake" / package / (package + "Config.cmake")
-        if not cfg.exists():
-            print("MISSING %s config at %s (expected from: %s)" % (package, cfg, origin))
+        candidates = [Path(prefix) / libdir / "cmake" / package / (package + "Config.cmake")
+                      for libdir in ("lib", "lib64")]
+        if not any(cfg.exists() for cfg in candidates):
+            print("MISSING %s config at %s (expected from: %s)" % (package, candidates[0], origin))
             return False
         return True
 
@@ -135,16 +171,21 @@ def main():
     if not args.build_core and not precheck(memory_prefix, "MeguvizMemory", "--memory-prefix"):
         raise SystemExit(2)
 
-    env = dict(BASE_ENV)
+    env = dict(base_env)
     # Absolute only: test processes run with the build dir as cwd, so a
-    # relative PATH entry would silently miss the shared libraries.
-    path_prefix = os.pathsep.join(str(Path(p).resolve() / "bin") for p in
-                                   [memory_prefix, args.compute_prefix] )
-    old_path = next((v for k, v in env.items() if k.lower() == "path"), "")
-    for existing in list(env):
-        if existing.lower() == "path":
-            del env[existing]
-    env["PATH"] = path_prefix + os.pathsep + old_path
+    # relative PATH/LD_LIBRARY_PATH entry would silently miss the shared libraries.
+    runtime_prefixes = [memory_prefix, args.compute_prefix, str(install_root / "compute-bridge")]
+    if args.media_prefix:
+        runtime_prefixes.append(args.media_prefix)
+    bin_dirs = [str(Path(p).resolve() / "bin") for p in runtime_prefixes]
+    _prepend_env_paths(env, "PATH", bin_dirs, case_insensitive=(sys.platform == "win32"))
+    if sys.platform.startswith("linux"):
+        lib_dirs = []
+        for p in runtime_prefixes:
+            base = Path(p).resolve()
+            for sub in ("lib", "lib64"):
+                lib_dirs.append(str(base / sub))
+        _prepend_env_paths(env, "LD_LIBRARY_PATH", lib_dirs, case_insensitive=False)
 
     common = ["-DCMAKE_BUILD_TYPE=Release"]
     if args.msvc_runtime:
@@ -155,7 +196,7 @@ def main():
         if only and name not in only:
             return True
         build_dir = build_root / name
-        argv = [CMAKE, "-S", str(ROOT / source), "-B", str(build_dir)] + common
+        argv = [cmake, "-S", str(ROOT / source), "-B", str(build_dir)] + common
         if prefixes:
             argv.append("-DCMAKE_PREFIX_PATH=" + ";".join(prefixes))
         if install_to:
@@ -167,25 +208,25 @@ def main():
         if code != 0:
             record(name, "FAIL", "configure failed\n" + tail(logs / (name + "-configure.log")), seconds=total)
             return False
-        code, secs = run([CMAKE, "--build", str(build_dir), "--config", "Release", "--parallel", "2"],
+        code, secs = run([cmake, "--build", str(build_dir), "--config", "Release", "--parallel", "2"],
                          logs / (name + "-build.log"), env)
         total += secs
         if code != 0:
             record(name, "FAIL", "build failed\n" + tail(logs / (name + "-build.log")), seconds=total)
             return False
-        found = count_tests(build_dir, env)
+        found = count_tests(ctest, build_dir, env)
         downgraded = expect_alt is not None and found == expect_alt and found != expect_tests
         if expect_tests is not None and found != expect_tests and not downgraded:
             record(name, "FAIL", "test count %d, expected %d" % (found, expect_tests), tests=found, seconds=total)
             return False
-        code, secs = run([CTEST, "--test-dir", str(build_dir), "-C", "Release", "--output-on-failure"],
+        code, secs = run([ctest, "--test-dir", str(build_dir), "-C", "Release", "--output-on-failure"],
                          logs / (name + "-test.log"), env)
         total += secs
         if code != 0:
             record(name, "FAIL", "ctest failed\n" + tail(logs / (name + "-test.log")), tests=found, seconds=total)
             return False
         if install_to:
-            code, secs = run([CMAKE, "--install", str(build_dir), "--config", "Release"],
+            code, secs = run([cmake, "--install", str(build_dir), "--config", "Release"],
                              logs / (name + "-install.log"), env)
             total += secs
             if code != 0:
@@ -241,7 +282,13 @@ def finish(args, results, ok):
                       "skipped": sum(r["status"] == "SKIP" for r in results),
                       "failed": len(failed)}))
     if args.receipt:
-        Path(args.receipt).write_text(json.dumps(summary, indent=1), encoding="utf-8")
+        receipt_path = Path(args.receipt)
+        try:
+            receipt_path.parent.mkdir(parents=True, exist_ok=True)
+            receipt_path.write_text(json.dumps(summary, indent=1) + "\n", encoding="utf-8", newline="\n")
+        except OSError as error:
+            print("verify_adapters: failed to write receipt %s: %s" % (receipt_path, error), file=sys.stderr)
+            return 1
     return 0 if summary["state"] == "PASS" else 1
 
 

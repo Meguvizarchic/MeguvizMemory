@@ -161,8 +161,8 @@ static mgmem_status map_ahb(mgmem_domain *domain, MgcLease *lease, uint64_t exte
         (read_usage != AHARDWAREBUFFER_USAGE_CPU_READ_RARELY && read_usage != AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN) ||
         (write && write_usage != AHARDWAREBUFFER_USAGE_CPU_WRITE_RARELY && write_usage != AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN) ||
         desc.width != info.width || desc.height != info.height || stride != info.row_stride_bytes ||
-        stride > std::numeric_limits<uint64_t>::max() / desc.height || stride * desc.height > info.capacity_bytes ||
-        stride * desc.height > std::numeric_limits<std::size_t>::max())
+        stride > (std::numeric_limits<uint64_t>::max)() / desc.height || stride * desc.height > info.capacity_bytes ||
+        stride * desc.height > (std::numeric_limits<std::size_t>::max)())
         return MGMEM_UNSUPPORTED;
 
     mgmem_ahb_recovery *state = nullptr;

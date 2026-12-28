@@ -111,6 +111,11 @@ public final class PackedReaderTests {
              ()->{++providerCalls[1];return new int[]{0,0};},new byte[0],8)) {
             check(r.elementCount()==0 && providerCalls[1]==1); ++cases;
         }
+        check(PackedDanmakuReader.selectImmutable(true,
+              ()->{throw new AssertionError("scan called on oversized reply");},
+              ()->{throw new AssertionError("jvm scan called on oversized reply");},
+              new byte[PackedDanmakuReader.MAX_REPLY_BYTES+1],
+              PackedDanmakuReader.MAX_VISIBLE_PAYLOAD_BYTES)==null); ++cases;
         AtomicReference<Throwable> failure=new AtomicReference<>();
         CountDownLatch admitted=new CountDownLatch(1);
         PackedDanmakuReader concurrent=PackedDanmakuReader.copyOf(new int[]{1,0,7,0,1,0,0},new byte[0]);

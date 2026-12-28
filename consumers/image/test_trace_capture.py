@@ -39,7 +39,7 @@ def oracle(width, height, rgb):
 
 def invoke(command, env):
     proc = subprocess.run([str(x) for x in command], env=env, capture_output=True,
-                          text=True, timeout=30, check=False)
+                          text=True, encoding='utf-8', errors='replace', timeout=30, check=False)
     if not proc.stdout.strip():
         raise AssertionError('consumer output absent')
     return proc.returncode, json.loads(proc.stdout)
@@ -89,7 +89,8 @@ def main():
     args = parser.parse_args()
     env = os.environ.copy()
     variable = 'PATH' if os.name == 'nt' else 'LD_LIBRARY_PATH'
-    env[variable] = str(args.runtime_dir.resolve(strict=True)) + os.pathsep + env.get(variable, '')
+    existing_var = env.get(variable, '')
+    env[variable] = str(args.runtime_dir.resolve(strict=True)) + (os.pathsep + existing_var if existing_var else '')
     plain, trace, fault = (p.resolve(strict=True) for p in (args.plain_exe, args.trace_exe, args.fault_exe))
     directory = args.out_dir.resolve(); directory.mkdir(parents=True, exist_ok=False)
     width, height = 7, 5

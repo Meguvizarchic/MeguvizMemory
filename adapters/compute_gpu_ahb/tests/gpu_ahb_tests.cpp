@@ -51,6 +51,8 @@ mgmem_status fail_external_release(void *) { ++external_releases; return MGMEM_P
 int main(int argc, char **argv) {
     const bool hard = argc == 2 && std::strcmp(argv[1], "--hard") == 0;
     const bool release_failure = argc == 2 && std::strcmp(argv[1], "--release-failure") == 0;
+    const bool cancel_release_failure = argc == 2 && std::strcmp(argv[1], "--cancel-release-failure") == 0;
+    CHECK(argc == 1 || hard || release_failure || cancel_release_failure);
     mgmem_domain_options_v1 options{};
     options.struct_size = sizeof(options); options.abi_major = MGMEM_ABI_MAJOR;
     options.abi_minor = MGMEM_ABI_MINOR; options.mode = MGMEM_SYSTEM; options.budget_bytes = 64;
@@ -63,7 +65,7 @@ int main(int argc, char **argv) {
     lease.info.width = 4; lease.info.height = 4; lease.info.row_stride_bytes = 16;
     lease.info.capacity_bytes = lease.info.byte_length = 64;
     lease.info.access = MGC_ACCESS_WRITE; lease.info.format = MGC_FORMAT_RGBA8;
-    if (release_failure) {
+    if (release_failure || cancel_release_failure) {
         CHECK(mgmem_release_v1(domain, allocation) == MGMEM_OK);
         unsigned char data[64]{};
         mgmem_external_buffer_checked_v1 external{};
@@ -77,6 +79,20 @@ int main(int argc, char **argv) {
         CHECK(result.status == MGMEM_OK && result.pending && lease.refs == 3);
         CHECK(mgmem_release_v1(domain, allocation) == MGMEM_OK && !external_releases);
         int32_t compute = -1;
+        if (cancel_release_failure) {
+            CHECK(mgmem_gpu_ahb_cancel(&result.pending, &compute) == MGMEM_PROVIDER_ERROR && result.pending);
+            CHECK(compute == MGC_SUCCESS && !lease.reserved && lease.returned_fd == 11);
+            CHECK(errors == 1 && external_releases == 1 && lease.refs == 2);
+            CHECK(close_count == 1 && closed[0] == 11); // ready_fd closed after Compute accepted cancel
+            CHECK(mgmem_gpu_ahb_cancel(&result.pending, &compute) == MGMEM_PROVIDER_ERROR && errors == 1);
+            CHECK(mgmem_gpu_ahb_retire(&result.pending, 0) == MGMEM_PROVIDER_ERROR);
+            CHECK(close_count == 1 && external_releases == 1);
+            mgmem_import_snapshot_v1 snapshot{};
+            CHECK(mgmem_domain_import_snapshot_v1(domain, &snapshot, sizeof(snapshot)) == MGMEM_OK);
+            CHECK(snapshot.poisoned && snapshot.external_backing_bytes == 64);
+            std::puts("PASS cancel final Memory release failure closes ready_fd and quarantines token");
+            std::fflush(stdout); std::_Exit(0);
+        }
         CHECK(mgmem_gpu_ahb_publish(result.pending, 20, &compute) == MGMEM_OK);
         CHECK(close_count == 1 && closed[0] == 11 && lease.refs == 2);
         CHECK(mgmem_gpu_ahb_retire(&result.pending, 0) == MGMEM_PROVIDER_ERROR && result.pending);
@@ -103,6 +119,18 @@ int main(int argc, char **argv) {
         std::puts("PASS hard failure retains uncertain lease and Memory borrow");
         std::fflush(stdout); std::_Exit(0);
     }
+    // Reject overflowing or out-of-capacity row_stride_bytes * height geometry.
+    lease.info.height = 0x80000000u;
+    lease.info.row_stride_bytes = 0x100000000ull;
+    auto bad_overflow = mgmem_gpu_ahb_begin(domain, allocation, 0, 64, &lease, fault, nullptr);
+    CHECK(bad_overflow.status == MGMEM_UNSUPPORTED && !bad_overflow.pending && !lease.reserved && lease.refs == 1);
+    lease.info.height = 16;
+    lease.info.row_stride_bytes = 16;
+    auto bad_extent = mgmem_gpu_ahb_begin(domain, allocation, 0, 64, &lease, fault, nullptr);
+    CHECK(bad_extent.status == MGMEM_UNSUPPORTED && !bad_extent.pending && !lease.reserved && lease.refs == 1);
+    lease.info.height = 4;
+    lease.info.row_stride_bytes = 16;
+
     lease.reserve_status = MGC_BUSY;
     auto busy = mgmem_gpu_ahb_begin(domain, allocation, 0, 64, &lease, fault, nullptr);
     CHECK(busy.status == MGMEM_BUSY && !busy.pending && lease.refs == 1);

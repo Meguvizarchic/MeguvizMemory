@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import threading
 import time
@@ -163,6 +164,30 @@ def parse(data, mode, expected_size, expected_sha, limit, sites):
     return {'status': parts[1], 'facts_sha256': parts[2], 'event_count': written, 'site_hits': sorted(hits)}
 
 
+def strict_json(text):
+    def pairs(items):
+        out = {}
+        for k, v in items:
+            prepare.require(k not in out, 'duplicate_json_key')
+            out[k] = v
+        return out
+    def bad_const(_):
+        raise ValueError('nonfinite_json_number')
+    return json.loads(text, object_pairs_hook=pairs, parse_constant=bad_const)
+
+
+def _read_regular_bounded(path, limit):
+    st = path.lstat()
+    is_reparse = bool(getattr(st, 'st_file_attributes', 0) & 0x400)
+    prepare.require(not stat.S_ISLNK(st.st_mode) and not is_reparse and
+                    stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and 0 <= st.st_size <= limit,
+                    'prepared_source_drift')
+    with path.open('rb') as stream:
+        data = stream.read(limit + 1)
+    prepare.require(len(data) == st.st_size and len(data) <= limit, 'prepared_source_drift')
+    return data
+
+
 def capture(args):
     out = args.out_dir.resolve()
     build = (ROOT / 'build').resolve()
@@ -172,23 +197,24 @@ def capture(args):
     prepare.require(all(p.is_file() and p.is_relative_to(ROOT) for p in paths) and
                     1 <= args.max_events <= 1000000 and 1 <= args.timeout_seconds <= 300, 'invalid_inputs')
     source, baseline, instrumented, manifest_path = paths
-    manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
-    prepare.require(manifest.get('state') == 'PREPARED_NOT_BUILT' and
+    manifest = strict_json(_read_regular_bounded(manifest_path, 1024 * 1024).decode('utf-8'))
+    prepare.require(isinstance(manifest, dict) and manifest.get('state') == 'PREPARED_NOT_BUILT' and
                     manifest.get('scope') == 'DEX_METADATA_READER_ONLY', 'manifest_scope_invalid')
     original = {}
     for name, (digest, length, _) in prepare.FILES.items():
         baseline_source = manifest_path.parent / 'baseline' / name
-        prepare.require(baseline_source.stat().st_size == length and sha(baseline_source) == digest and
-                        not baseline_source.is_symlink(), 'prepared_source_drift')
-        original[name] = baseline_source.read_bytes()
+        data = _read_regular_bounded(baseline_source, length)
+        prepare.require(len(data) == length and hashlib.sha256(data).hexdigest() == digest, 'prepared_source_drift')
+        original[name] = data
     transformed, expected_sites = prepare.instrument(original)
     prepare.require(manifest['sites'] == expected_sites and
                     {entry['id'] for entry in expected_sites} == set(range(1, 32)) | {1001}, 'site_manifest_invalid')
     sites = {entry['id'] for entry in expected_sites}
     for name, expected in transformed.items():
         changed_source = manifest_path.parent / 'instrumented' / name
-        prepare.require(not changed_source.is_symlink() and changed_source.read_bytes() == expected and
-                        sha(changed_source) == manifest['instrumented_sha256'][name], 'prepared_source_drift')
+        changed_data = _read_regular_bounded(changed_source, len(expected))
+        prepare.require(changed_data == expected and
+                        hashlib.sha256(changed_data).hexdigest() == manifest['instrumented_sha256'][name], 'prepared_source_drift')
     size, input_sha = input_identity(source)
     identities = {str(p): sha(p) for p in paths[1:]}
     identities[str(source)] = input_sha
@@ -207,10 +233,12 @@ def capture(args):
                     'reader_result_mismatch')
     prepare.require(input_identity(source) == (size, input_sha) and
                     all(sha(p) == identities[str(p)] for p in paths[1:]), 'input_or_executable_drift')
-    for name, (digest, _, _) in prepare.FILES.items():
-        prepare.require(sha(manifest_path.parent / 'baseline' / name) == digest and
-                        (manifest_path.parent / 'instrumented' / name).read_bytes() == transformed[name] and
-                        sha(manifest_path.parent / 'instrumented' / name) == manifest['instrumented_sha256'][name],
+    for name, (digest, length, _) in prepare.FILES.items():
+        base_after = _read_regular_bounded(manifest_path.parent / 'baseline' / name, length)
+        inst_after = _read_regular_bounded(manifest_path.parent / 'instrumented' / name, len(transformed[name]))
+        prepare.require(hashlib.sha256(base_after).hexdigest() == digest and
+                        inst_after == transformed[name] and
+                        hashlib.sha256(inst_after).hexdigest() == manifest['instrumented_sha256'][name],
                         'prepared_source_drift')
     result = {'state': 'PASS_SCOPED_READER_CAPTURE', 'scope': 'DEX_METADATA_READER_ONLY',
               'input_sha256': identities[str(source)], 'input_bytes': size,

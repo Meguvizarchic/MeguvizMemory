@@ -84,5 +84,16 @@ class CountReportTests(unittest.TestCase):
                 subject.publish_count(self.core.parent / 'receipt.json', b'{}', 1.0)
         publish.assert_not_called()
 
+    def test_main_catches_archive_errors(self):
+        import io, tarfile, zipfile
+        for err in (zipfile.BadZipFile('corrupt zip'), tarfile.ReadError('corrupt tar')):
+            with mock.patch.object(subject.argparse.ArgumentParser, 'parse_args', return_value=mock.Mock()), \
+                 mock.patch.object(subject, 'run', side_effect=err), \
+                 mock.patch('sys.stdout', new_callable=io.StringIO) as out:
+                self.assertEqual(subject.main(), 2)
+                payload = json.loads(out.getvalue())
+                self.assertEqual(payload['state'], 'INCOMPLETE')
+                self.assertEqual(payload['reason'], type(err).__name__)
+
 
 if __name__ == '__main__': unittest.main()

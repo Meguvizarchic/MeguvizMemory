@@ -5,6 +5,9 @@ find_package(MeguvizCompute CONFIG REQUIRED)
 get_target_property(compute_headers MeguvizCompute::core INTERFACE_INCLUDE_DIRECTORIES)
 add_executable(ahb_upload_alloc_count ahb_upload_alloc_count.cpp ../../src/ahb_upload.cpp ../../../compute_gpu_ahb/src/gpu_ahb.cpp)
 target_compile_features(ahb_upload_alloc_count PRIVATE cxx_std_17)
+target_compile_options(ahb_upload_alloc_count PRIVATE
+  "$<$<CXX_COMPILER_ID:MSVC>:/W4;/permissive-;/utf-8>"
+  "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
 target_compile_definitions(ahb_upload_alloc_count PRIVATE MGMEM_GPU_AHB_TESTING)
 target_include_directories(ahb_upload_alloc_count PRIVATE ../../include ../../src ../../../compute_gpu_ahb/include ${compute_headers})
 target_link_libraries(ahb_upload_alloc_count PRIVATE MeguvizMemory::mgmem)

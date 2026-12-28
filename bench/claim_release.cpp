@@ -22,7 +22,12 @@
 #include <thread>
 #include <vector>
 #if defined(_WIN32)
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
 #include <windows.h>
 #else
 #include <dlfcn.h>
@@ -56,7 +61,7 @@ std::string module_path() {
 #if defined(_WIN32)
     HMODULE module = nullptr;
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-            reinterpret_cast<LPCWSTR>(&mgmem_allocate_v1), &module))
+            reinterpret_cast<LPCWSTR>(reinterpret_cast<uintptr_t>(&mgmem_allocate_v1)), &module))
         throw std::runtime_error("runtime_module_not_observed");
     std::vector<wchar_t> path(32768);
     const DWORD length = GetModuleFileNameW(module, path.data(), static_cast<DWORD>(path.size()));
@@ -105,7 +110,7 @@ u64 order_hash(const std::vector<u64> &order) {
     return result;
 }
 struct Slot { mgmem_domain *domain = nullptr; mgmem_handle_v1 owner{}; };
-struct alignas(64) Worker { std::vector<double> samples; std::string error; u64 released = 0; };
+struct Worker { std::vector<double> samples; std::string error; u64 released = 0; };
 struct Round {
     u64 preparation_ns = 0, release_ns = 0, close_ns = 0, workflow_ns = 0;
     u64 checksum = 0, released = 0, backing_peak = 0, providers = 0;
@@ -164,6 +169,9 @@ Round run_round(const Options &options, const std::vector<u64> &order) {
             changed.wait(lock, [&] { return go; });
         }
         try {
+            std::vector<double> local_samples;
+            local_samples.swap(worker.samples);
+            u64 local_released = 0;
             const u64 operations = count / options.threads;
             for (u64 first = 0; first < operations; first += batch) {
                 const u64 size = std::min(batch, operations - first);
@@ -171,10 +179,12 @@ Round run_round(const Options &options, const std::vector<u64> &order) {
                 for (u64 offset = 0; offset < size; ++offset) {
                     const u64 position = worker_index + (first + offset) * options.threads;
                     const auto &slot = slots[static_cast<size_t>(order[static_cast<size_t>(position)])];
-                    check(mgmem_release_v1(slot.domain, slot.owner), "release_owner"); ++worker.released;
+                    check(mgmem_release_v1(slot.domain, slot.owner), "release_owner"); ++local_released;
                 }
-                worker.samples.push_back(static_cast<double>(ns(begin, Clock::now())) / size);
+                local_samples.push_back(static_cast<double>(ns(begin, Clock::now())) / size);
             }
+            worker.samples.swap(local_samples);
+            worker.released = local_released;
         } catch (const std::exception &error) { worker.error = error.what(); }
         catch (...) { worker.error = "unknown_worker_error"; }
     };

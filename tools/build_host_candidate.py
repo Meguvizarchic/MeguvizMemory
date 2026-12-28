@@ -33,7 +33,7 @@ import build_android_candidate as common
 ROOT = Path(__file__).resolve().parents[1]
 JAVA = 'adapters/android/java/io/github/jichuo1/meguviz/memory/android/'
 JAVA_PACKAGE = 'io/github/jichuo1/meguviz/memory/android/'
-README = b'''# MeguvizMemory host engineering candidate\n\nThis is a host SDK, host JNI composition and pure-JVM managed API JAR.\nIt is not an Android AAR or a formal release. The JAR includes only\nNativeMemoryLease and ManagedMemoryDomain; Android framework callbacks are not\nincluded. Do not use this JNI library with an independently embedded core.\n\nOn Windows the appropriate Microsoft C++ runtime must be available. On Linux\npreserve the included relative shared-library symlinks and make sdk/lib\navailable to the dynamic loader. No runtime libraries are bundled.\n\nThe installed image consumer checks are host-only and not a performance, ART,\nR8, Android device, MTE, energy, BIL or formal-release qualification. The\nproject's release license has not been specified. Path/identifier scanning is\nbounded and cannot establish absence of all private information.\n'''
+README = b'''# MeguvizMemory host engineering candidate\n\nThis is a host SDK, host JNI composition and pure-JVM managed API JAR.\nIt is not an Android AAR or a formal release. The JAR includes only\nNativeMemoryLease and ManagedMemoryDomain; Android framework callbacks are not\nincluded. Do not use this JNI library with an independently embedded core.\n\nOn Windows the appropriate Microsoft C++ runtime must be available. On Linux\npreserve the included relative shared-library symlinks and make sdk/lib\navailable to the dynamic loader. No runtime libraries are bundled.\n\nThe installed image consumer checks are host-only and not a performance, ART,\nR8, Android device, MTE, energy, BIL or formal-release qualification. See\nsdk/share/MeguvizMemory/licenses/{LICENSE,LICENSE-APACHENC,NOTICE} and\nNOTICE-LLVM.txt for license terms and third-party notices. Path/identifier\nscanning is bounded and cannot establish absence of all private information.\n'''
 FORBIDDEN_SUFFIXES = {'.apk', '.dex', '.key', '.pem', '.p12', '.pfx', '.jks', '.keystore'}
 
 
@@ -120,7 +120,8 @@ def coff_archive_contract(tools, path, work, operations, label):
                               work, operations, label + '-symbols')
     exports = sorted(line.strip() for line in symbols.splitlines()
                      if line.strip() and not line.rstrip().endswith(':'))
-    require(exports and not any('mgmem_pressure_test_' in line or 'managed_test_' in line for line in exports),
+    require(exports and not any(prefix in line for line in exports
+            for prefix in ('mgmem_pressure_test_', 'managed_test_', 'mgmem_managed_test_', 'mgmem_borrow_test_')),
             'coff_static_export_invalid')
     return {'members': members, 'sections_sha256': common.sha(common.canonical(parse_archive_sections(sections))),
             'relocations_sha256': common.sha(common.canonical(rows)), 'symbols_sha256': common.sha(common.canonical(exports))}
@@ -177,7 +178,9 @@ def tar_members(data):
                 require(item.isfile() and item.size <= 64 * 1024 * 1024, 'invalid_host_tar_member')
                 total += item.size; require(total <= 256 * 1024 * 1024, 'host_tar_too_large')
                 stream = archive.extractfile(item); require(stream is not None, 'host_tar_member_missing')
-                value = stream.read(); require(len(value) == item.size, 'host_tar_member_short')
+                with stream:
+                    value = stream.read()
+                require(len(value) == item.size, 'host_tar_member_short')
                 files[item.name] = value
     validate_relative_symlinks(links, files)
     return files, links
@@ -322,7 +325,9 @@ def validate_pe_exports(text, export_range, required):
         require(any(start <= rva < end for start, end in export_range[2]), 'host_pe_export_not_executable')
         names.add(name)
     require(set(required) <= names, 'host_pe_export_missing')
-    require(not any('managed_test_' in name or 'mgmem_pressure_test_' in name for name in names), 'host_pe_test_export')
+    require(not any(prefix in name for name in names
+            for prefix in ('managed_test_', 'mgmem_pressure_test_', 'mgmem_managed_test_', 'mgmem_borrow_test_')),
+            'host_pe_test_export')
     return names
 
 
@@ -412,12 +417,13 @@ def sdk_files_for_host(sdk, is_windows):
                 {'sdk/lib/libmgmem_pressure.a', 'sdk/lib/libmgmem_pressure_jni.so'})
     cmake = {'sdk/lib/cmake/MeguvizMemory/' + name for name in ('MeguvizMemoryConfig.cmake',
         'MeguvizMemoryConfigVersion.cmake', 'MeguvizMemoryTargets.cmake', 'MeguvizMemoryTargets-release.cmake')}
-    require(expected | cmake <= set(files), 'host_sdk_member_missing')
+    licenses = {'sdk/share/MeguvizMemory/licenses/' + name for name in ('LICENSE', 'LICENSE-APACHENC', 'NOTICE')}
+    require(expected | cmake | licenses <= set(files), 'host_sdk_member_missing')
     if not is_windows:
         require('sdk/lib/libmgmem.so' in links and 'sdk/lib/libmgmem.so.1' in links and
                 'sdk/lib/libmgmem.so.1.2.2' in files, 'host_linux_core_links_missing')
         expected |= {'sdk/lib/libmgmem.so.1.2.2'}
-    allowed = expected | cmake | {name for name in files if name.startswith(include_prefix)}
+    allowed = expected | cmake | licenses | {name for name in files if name.startswith(include_prefix)}
     require(set(files) == allowed, 'host_sdk_unexpected_member')
     return files, links
 
@@ -429,6 +435,13 @@ def validate_sdk_headers(source, files):
     actual = {name.removeprefix('sdk/include/mgmem/'): value for name, value in files.items()
               if name.startswith('sdk/include/mgmem/')}
     require(expected and expected == actual, 'host_sdk_header_mismatch')
+
+
+def validate_sdk_licenses(source, files):
+    for name in ('LICENSE', 'LICENSE-APACHENC', 'NOTICE'):
+        expected = (source / name).read_bytes()
+        require(expected and files.get('sdk/share/MeguvizMemory/licenses/' + name) == expected,
+                'host_sdk_license_mismatch')
 
 
 def configure(tools, source, build, work, operations, label, options=()):
@@ -467,7 +480,12 @@ def pressure_consumer_sources(consumer_source, builds):
 #include <filesystem>
 #include <system_error>
 #if defined(_WIN32)
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
 #include <windows.h>
 int wmain(int argc, wchar_t **argv) {
   if (argc != 2) return 90;
@@ -668,6 +686,7 @@ def build_host(args, work, source, lock_path, records, markers, is_windows):
     common.run_tool([tools['cmake'], '--install', jni_build], work, operations, 'jni-install')
     files, links = sdk_files_for_host(sdk, is_windows)
     validate_sdk_headers(source, files)
+    validate_sdk_licenses(source, files)
     raw_sdk_files, raw_sdk_links = dict(files), dict(links)
     pressure_name = 'sdk/lib/mgmem_pressure.lib' if is_windows else 'sdk/lib/libmgmem_pressure.a'
     pressure = sdk / pressure_name.removeprefix('sdk/')

@@ -122,7 +122,7 @@ int main(int argc, char **argv) {
         CHECK(mgmem_ahb_upload_wait(&r.pending, 0) == MGMEM_PROVIDER_ERROR);
         CHECK(calls == "OBRW" && r.pending);
         std::puts("PASS post-write failure quarantines resources");
-        return 0;
+        std::fflush(stdout); std::_Exit(0);
     }
     if (argc == 2 && std::strcmp(argv[1], "fence") == 0) {
         fence_status = MGMEM_PROVIDER_ERROR;
@@ -130,7 +130,7 @@ int main(int argc, char **argv) {
         CHECK(r.status == MGMEM_PROVIDER_ERROR && r.pending && r.phase == MGMEM_UPLOAD_QUARANTINED);
         CHECK(calls == "OBRWF");
         std::puts("PASS fence failure quarantines resources");
-        return 0;
+        std::fflush(stdout); std::_Exit(0);
     }
     if (argc == 2 && std::strcmp(argv[1], "hard") == 0) {
         begin_status = MGMEM_PROVIDER_ERROR; hard_begin = true;
@@ -138,7 +138,7 @@ int main(int argc, char **argv) {
         CHECK(r.status == MGMEM_PROVIDER_ERROR && r.pending && r.phase == MGMEM_UPLOAD_QUARANTINED);
         CHECK(calls == "OB");
         std::puts("PASS hard reservation failure quarantines token");
-        return 0;
+        std::fflush(stdout); std::_Exit(0);
     }
     if (argc == 2 && std::strcmp(argv[1], "cleanup") == 0) {
         auto r = mgmem_ahb_upload_submit(&d);
@@ -148,7 +148,7 @@ int main(int argc, char **argv) {
         CHECK(calls == "OBRWFSC");
         CHECK(mgmem_ahb_upload_wait(&r.pending, 0) == MGMEM_PROVIDER_ERROR && calls == "OBRWFSC");
         std::puts("PASS uncertain cleanup is never retried");
-        return 0;
+        std::fflush(stdout); std::_Exit(0);
     }
     if (argc == 2 && std::strcmp(argv[1], "retire") == 0) {
         auto r = mgmem_ahb_upload_submit(&d);
@@ -158,7 +158,7 @@ int main(int argc, char **argv) {
         CHECK(calls == "OBRWFSCPT");
         CHECK(mgmem_ahb_upload_wait(&r.pending, 0) == MGMEM_PROVIDER_ERROR && calls == "OBRWFSCPT");
         std::puts("PASS uncertain final release remains quarantined");
-        return 0;
+        std::fflush(stdout); std::_Exit(0);
     }
     if (argc == 2 && std::strcmp(argv[1], "cancel_release") == 0) {
         ready_result = 1; cancel_fail = 2;
@@ -169,7 +169,7 @@ int main(int argc, char **argv) {
         CHECK(mgmem_ahb_upload_cancel(&r.pending, &origin) == MGMEM_BUSY && origin == 0);
         CHECK(mgmem_ahb_upload_wait(&r.pending, 0) == MGMEM_PROVIDER_ERROR && calls == "OBRA");
         std::puts("PASS final release failure during cancel is quarantined");
-        return 0;
+        std::fflush(stdout); std::_Exit(0);
     }
     if (argc == 2 && std::strcmp(argv[1], "ready_error") == 0) {
         ready_result = -2;
@@ -184,7 +184,7 @@ int main(int argc, char **argv) {
         int32_t origin = 77;
         CHECK(mgmem_ahb_upload_cancel(&r.pending, &origin) == MGMEM_BUSY && origin == 0 && calls == "OBR");
         std::puts("PASS failed or unverifiable ready fence remains quarantined");
-        return 0;
+        std::fflush(stdout); std::_Exit(0);
     }
     if (argc == 2 && std::strcmp(argv[1], "ready_unverified") == 0) {
         ready_result = 2; /* poll ready, status ioctl interrupted */
@@ -194,7 +194,7 @@ int main(int argc, char **argv) {
         int32_t origin = 0;
         CHECK(mgmem_ahb_upload_cancel(&r.pending, &origin) == MGMEM_BUSY && calls == "OBR");
         std::puts("PASS unverified ready status cannot be returned to Compute");
-        return 0;
+        std::fflush(stdout); std::_Exit(0);
     }
     if (argc == 2 && std::strcmp(argv[1], "producer_error") == 0) {
         auto r = mgmem_ahb_upload_submit(&d);
@@ -204,7 +204,7 @@ int main(int argc, char **argv) {
         CHECK(mgmem_ahb_upload_phase(r.pending) == MGMEM_UPLOAD_QUARANTINED);
         CHECK(mgmem_ahb_upload_wait(&r.pending, 0) == MGMEM_PROVIDER_ERROR && calls == "OBRWFS");
         std::puts("PASS failed or unverifiable producer is never published");
-        return 0;
+        std::fflush(stdout); std::_Exit(0);
     }
     if (argc == 2 && std::strcmp(argv[1], "producer_unverified") == 0) {
         auto r = mgmem_ahb_upload_submit(&d);

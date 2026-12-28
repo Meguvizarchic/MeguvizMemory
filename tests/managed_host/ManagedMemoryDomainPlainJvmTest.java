@@ -169,7 +169,29 @@ public final class ManagedMemoryDomainPlainJvmTest {
         } catch (RuntimeException expected) { }
         if (escaped[0] == null || escaped[0].limit() != 0)
             throw new AssertionError("escaped buffer not invalidated after exception");
-        reader.close();
+        java.util.concurrent.CountDownLatch insideCallback = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicReference<Throwable> closerError = new java.util.concurrent.atomic.AtomicReference<>();
+        Thread concurrentCloser = new Thread(() -> {
+            try { insideCallback.await(); reader.close(); }
+            catch (Throwable error) { closerError.set(error); }
+        });
+        concurrentCloser.start();
+        reader.withDirectBuffer(0, 4, b -> {
+            insideCallback.countDown();
+            long waitEnd = System.nanoTime() + 2_000_000_000L;
+            while (reader.closeState() == NativeMemoryLease.CLOSE_OPEN && System.nanoTime() - waitEnd < 0)
+                Thread.yield();
+            if (reader.closeState() != NativeMemoryLease.CLOSE_RELEASING)
+                throw new AssertionError("concurrent close did not enter CLOSE_RELEASING");
+            byte[] reentrant = new byte[4];
+            reader.read(0, reentrant, 0, 4);
+            if (!Arrays.equals(reentrant, new byte[]{2, 3, 4, 5}))
+                throw new AssertionError("reentrant read under concurrent close mismatched");
+        });
+        concurrentCloser.join(5000);
+        if (concurrentCloser.isAlive() || closerError.get() != null ||
+                reader.closeState() != NativeMemoryLease.CLOSE_RELEASED)
+            throw new AssertionError("concurrent close failed after direct buffer callback", closerError.get());
         owner.close();
         d.beginClose();
         long until = System.nanoTime() + 8_000_000_000L;

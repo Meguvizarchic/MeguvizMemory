@@ -71,7 +71,9 @@ def main() -> int:
     runtime = None
     if args.runtime_dir:
         runtime = args.runtime_dir.resolve()
-        environment["PATH"] = str(runtime) + os.pathsep + environment.get("PATH", "")
+        env_key = "PATH" if os.name == "nt" else "LD_LIBRARY_PATH"
+        existing = environment.get(env_key, "")
+        environment[env_key] = str(runtime) + (os.pathsep + existing if existing else "")
     inputs, fixtures, checksum_per_cycle, gray_per_cycle = [], [], 0, 0
     for index, (width,height) in enumerate(dimensions):
         source, oracle, checksum = fixture(width,height)
@@ -98,8 +100,8 @@ def main() -> int:
             parsed = json.loads(stdout)
         except (OSError,subprocess.TimeoutExpired,json.JSONDecodeError) as error:
             launch_error = type(error).__name__
-        (target/"stdout.json").write_text(stdout,encoding="utf-8")
-        (target/"stderr.txt").write_text(stderr,encoding="utf-8")
+        (target/"stdout.json").write_text(stdout,encoding="utf-8",newline="\n")
+        (target/"stderr.txt").write_text(stderr,encoding="utf-8",newline="\n")
         actual_cycles = parsed.get("cycles_completed", 0)
         if not isinstance(actual_cycles, int) or isinstance(actual_cycles, bool):
             actual_cycles = 0
@@ -126,10 +128,11 @@ def main() -> int:
         rows.append({"provider":provider,"exit_code":code,"launch_error":launch_error,"result":parsed,
                      "checks":checks,"verdict":"PASS" if all(checks.values()) else "FAIL"})
     source = Path(__file__).resolve().parent.parent / "consumers/image/pressure_stability.cpp"
+    runtime_lib = runtime / ("mgmem.dll" if os.name == "nt" else "libmgmem.so") if runtime else None
     receipt = {"schema_version":1,"suite":"image_pressure_stability_v1","scope":"HOST_BOUNDED_FUNCTIONAL_STABILITY",
                "executable_sha256":digest(executable),"consumer_source_sha256":digest(source),
                "verifier_sha256":digest(Path(__file__)),"python_version":sys.version.split()[0],
-               "memory_runtime_sha256":digest(runtime/"mgmem.dll") if runtime and (runtime/"mgmem.dll").is_file() else None,
+               "memory_runtime_sha256":digest(runtime_lib) if runtime_lib and runtime_lib.is_file() else None,
                "profile":{"minimum_cycles_per_provider":args.cycles,"minimum_active_seconds_per_provider":args.stability_min_seconds,
                           "hold_ms":args.hold_ms,"wall_limit_ms_per_provider":args.wall_ms},
                "fixtures":fixtures,"commands":rows,"passed":sum(row["verdict"] == "PASS" for row in rows),
@@ -142,7 +145,7 @@ def main() -> int:
                    "The caller keeps the raw domain valid and serializes destroy after both pressure worker and image worker have joined.",
                    "This test injects native pressure requests; it does not create system memory exhaustion or qualify Android callbacks."]}
     args.receipt.parent.mkdir(parents=True,exist_ok=True)
-    args.receipt.write_text(json.dumps(receipt,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
+    args.receipt.write_text(json.dumps(receipt,ensure_ascii=False,indent=2)+"\n",encoding="utf-8",newline="\n")
     print(json.dumps({"all_passed":receipt["all_passed"],"providers":len(rows),
                       "actual_cycles":[row["result"].get("cycles_completed") for row in rows],
                       "actual_frames":[row["result"].get("frames_completed") for row in rows]}))

@@ -11,6 +11,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -1169,6 +1170,8 @@ void test_abi_forged_structs_and_null_handles() {
     config.mode = std::numeric_limits<uint32_t>::max();
     CHECK(mgmem_domain_create_v1(&config, &domain) == MGMEM_INVALID_ARGUMENT && !domain);
     config = options(MGMEM_ARENA, 64, std::numeric_limits<uint64_t>::max());
+    CHECK(mgmem_domain_create_v1(&config, &domain) == MGMEM_OVERFLOW && !domain);
+    config = options(MGMEM_ARENA, 64, static_cast<uint64_t>((std::numeric_limits<std::ptrdiff_t>::max)()));
     CHECK(mgmem_domain_create_v1(&config, &domain) == MGMEM_OK && domain != nullptr);
     mgmem_handle_v1 rejected{};
     CHECK(mgmem_allocate_v1(domain, 16, 16, &rejected) == MGMEM_OUT_OF_BUDGET && rejected.id == 0);
@@ -1244,6 +1247,10 @@ void test_arithmetic_and_alignment_extremes() {
 
     auto *domain = create(options(MGMEM_ARENA, umax, 128));
     mgmem_handle_v1 rejected{};
+    // Empty domain with UINT64_MAX budget must reject > PTRDIFF_MAX before allocator/add overflow.
+    const uint64_t over_ptrdiff = static_cast<uint64_t>((std::numeric_limits<std::ptrdiff_t>::max)()) + 1;
+    CHECK(mgmem_allocate_v1(domain, umax, 16, &rejected) == MGMEM_OVERFLOW && rejected.id == 0);
+    CHECK(mgmem_allocate_v1(domain, over_ptrdiff, 16, &rejected) == MGMEM_OVERFLOW && rejected.id == 0);
     const auto seed = allocate(domain, 16, 16);
     CHECK(mgmem_allocate_v1(domain, umax, 16, &rejected) == MGMEM_OVERFLOW && rejected.id == 0);
     CHECK(mgmem_release_v1(domain, seed) == MGMEM_OK);
@@ -1449,6 +1456,43 @@ void test_pending_handle_and_arena_concurrent_lifecycle() {
     CHECK(provider.active.empty() && provider.releases == 1);
 }
 
+void test_drain_waiters_and_destroy_guard() {
+    // Empty-domain close fast path: drain(0) poll before/after collect without backing.
+    {
+        auto *empty = create(options(MGMEM_SYSTEM, 4096));
+        CHECK(mgmem_domain_begin_close_v1(empty) == MGMEM_OK);
+        CHECK(mgmem_domain_drain_v1(empty, 0) == MGMEM_TIMEOUT);
+        CHECK(mgmem_domain_collect_v1(empty) == MGMEM_OK);
+        CHECK(mgmem_domain_drain_v1(empty, 0) == MGMEM_OK);
+        CHECK(mgmem_domain_destroy_v1(empty) == MGMEM_OK);
+    }
+
+    // Multiple concurrent drain(5000) waiters woken by collect() via drain_waiters > 0;
+    // destroy_v1 must refuse while domain is closing / waiters are active.
+    auto *domain = create(options(MGMEM_ARENA, 4096, 256));
+    const auto hold = allocate(domain, 64, 16);
+    CHECK(mgmem_domain_begin_close_v1(domain) == MGMEM_OK);
+    CHECK(mgmem_domain_drain_v1(domain, 0) == MGMEM_TIMEOUT);
+    std::atomic<unsigned> entered{0};
+    std::vector<std::thread> waiters;
+    std::vector<mgmem_status> results(4, MGMEM_TIMEOUT);
+    for (unsigned i = 0; i < 4; ++i) {
+        waiters.emplace_back([&, i] {
+            entered.fetch_add(1, std::memory_order_release);
+            results[i] = mgmem_domain_drain_v1(domain, 5000);
+        });
+    }
+    while (entered.load(std::memory_order_acquire) < 4) std::this_thread::yield();
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    CHECK(mgmem_domain_destroy_v1(domain) == MGMEM_BUSY);
+    CHECK(mgmem_release_v1(domain, hold) == MGMEM_OK);
+    CHECK(mgmem_domain_collect_v1(domain) == MGMEM_OK);
+    for (auto &t : waiters) t.join();
+    for (auto status : results) CHECK(status == MGMEM_OK);
+    CHECK(mgmem_domain_drain_v1(domain, 0) == MGMEM_OK);
+    CHECK(mgmem_domain_destroy_v1(domain) == MGMEM_OK);
+}
+
 struct Test { const char *name; void (*run)(); };
 } // namespace
 
@@ -1483,6 +1527,7 @@ int main(int argc, char **argv) {
         test_arithmetic_and_alignment_extremes();
         test_hostile_provider_non_poison_and_destroy_reentry();
         test_pending_handle_and_arena_concurrent_lifecycle();
+        test_drain_waiters_and_destroy_guard();
         std::printf("{\"suite\":\"mgmem-metadata-relocation\",\"tests\":1,\"checks\":%u,\"status\":\"PASS\"}\n",
                     checks.load());
         return 0;

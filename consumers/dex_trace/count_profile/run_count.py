@@ -16,7 +16,9 @@ import os
 from pathlib import Path
 import re
 import sys
+import tarfile
 import time
+import zipfile
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
@@ -204,7 +206,7 @@ def main():
                           'selection': result['selection'], 'scope': result['scope'],
                           'device': 'NOT_RUN', 'performance': 'NOT_MEASURED'}))
         return 0
-    except (OSError, ValueError, TypeError, KeyError, UnicodeError) as error:
+    except (OSError, ValueError, TypeError, KeyError, UnicodeError, zipfile.BadZipFile, tarfile.TarError) as error:
         print(json.dumps({'state': 'INCOMPLETE', 'reason': type(error).__name__}))
         return 2
 

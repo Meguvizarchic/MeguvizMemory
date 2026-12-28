@@ -15,6 +15,9 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      PYTHONUTF8: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
     steps:
       - name: Validate requested commit format
         env:
@@ -28,11 +31,20 @@ jobs:
           if commit != os.environ.get('GITHUB_SHA'):
               raise SystemExit('The selected workflow ref must point at the requested commit')
           PY
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.commit_sha }}
           fetch-depth: 1
           persist-credentials: false
+      - name: Verify host runner toolchain availability
+        run: |
+          python3 - <<'PY'
+          import os, sys
+          sys.path.insert(0, 'tools')
+          import run_linux_host_candidate_ci as runner
+          runner.discover_tools(os.environ)
+          print('Verified required host tools, JDK/JNI headers, and complete LLVM bin directory')
+          PY
       - name: Verify runner safety contracts
         run: python3 tools/test_run_linux_host_candidate_ci.py
       - name: Verify host builder contracts
@@ -42,7 +54,7 @@ jobs:
           REQUESTED_COMMIT: ${{ inputs.commit_sha }}
         run: python3 tools/run_linux_host_candidate_ci.py --commit "$REQUESTED_COMMIT"
       - name: Retain scoped engineering candidate and sanitized receipt
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: meguvizmemory-linux-host-${{ inputs.commit_sha }}
           path: |

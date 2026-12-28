@@ -26,6 +26,7 @@ JAVA = 'io.github.jichuo1.meguviz.memory.android.'
 INSTRUMENT = JAVA + 'ManagedStabilityInstrumentation'
 ACTIVITY = JAVA + 'PressureR8ForegroundActivity'
 WITNESS = base.WITNESS
+EXPECTED_JNI_COUNT = 39
 SOURCES = (
     'tests/android_managed_stability/AndroidManifest.xml',
     'tests/android_managed_stability/ManagedStabilityInstrumentation.java',
@@ -125,7 +126,7 @@ def main():
     source_ids = {name: common.file_identity(path) for name, path in sources.items()}
     tool_ids = {name: common.file_identity(path) for name, path in tools.items()}
     record, candidate_bytes, evidence_bytes, aar, sdk, classes, rules, core, jni = base.candidate_inputs(candidate, evidence, args.abi)
-    common.require(record['android']['profiles'][args.abi]['jni_native_declarations'] == 37, 'candidate_jni_count_mismatch')
+    common.require(record['android']['profiles'][args.abi]['jni_native_declaration_count'] == EXPECTED_JNI_COUNT, 'candidate_jni_count_mismatch')
     out.mkdir(parents=True, exist_ok=False)
     status = out / 'STATUS.json'; status.write_bytes(common.json_bytes({'state': 'RUNNING', 'device_executed': False}))
     operations = []
@@ -141,7 +142,7 @@ def main():
             expected[owner] = native_declarations(run([tools['javap'], '-private', '-s', '-classpath', inputs / 'classes.jar', owner], 'javap-' + klass))
         exports = {common.JAVA_PREFIX + klass + '_' + method for klass in base.NATIVE_CLASSES
                    for method in expected[base.JAVA_PACKAGE + klass]}
-        common.require(len(exports) == 37, 'jni_count_invalid')
+        common.require(len(exports) == EXPECTED_JNI_COUNT, 'jni_count_invalid')
         common.validate_jni_symbols(run([tools['readelf'], '--dyn-syms', '--wide', inputs / 'libmgmem_pressure_jni.so'], 'jni-symbols'), exports)
         compiled = out / 'classes'; compiled.mkdir()
         run([tools['javac'], '--release', '8', '-classpath', str(tools['android_jar']) + os.pathsep + str(inputs / 'classes.jar'),

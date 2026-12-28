@@ -49,5 +49,5 @@ Dex 消费方需从外部只读源码构建（`tools/source_lock.py` 须同时�
 ## 适用范围与验证说明
 
 - **设备与打包边界**：Android `x86_64`、`arm64-v8a`、`armeabi-v7a` 均已完成核心与 C++ 头的交叉编译安装，三个核心 ELF 的 `PT_LOAD` 对齐为 `0x4000`、`DT_NEEDED` 仅含 `libm.so`、`libdl.so` 与 `libc.so`（静态链接 C++ runtime）；但仅在 API 34 x86_64 4 KiB 模拟器实际运行，尚未完成真实 16 KiB 页加载器、`arm64`/`armv7` 全量实机性能、MTE、家族桥全量组合、能耗以及 BIL/LSPosed 宿主验证。
-- **ASan 运行记录**：首轮 ASan 因运行时诊断 DLL 未加入 `PATH` 而超时，修正环境变量后 4 项 CTest 全部通过；ASan 与 Release 数据不混作性能比较。原始日志与 ELF 检查记录见 `artifacts/verification-20261030/`。
+- **ASan 运行记录**：首轮 ASan 因运行时诊断 DLL 未加入 `PATH` 而超时，修正环境变量后 4 项 CTest 全部通过；ASan 与 Release 数据不混作性能比较。经仓库治理收束后，`artifacts/verification-20261030/` 现保留三份 ELF 检查记录（`elf-*.txt`）、两份摘要 `.jsonl` 及消费方黄金样例与收据（`consumers/{image-17x13.ppm,receipt.json}`），早期冗长原始日志归档于 Git 历史。
 - **TLB 与退出条件**：本轮未产出 placement/hint 发布 profile，PMU、PFN、物理连续性与硬件聚合均未取得资格（详见 `bench/TLB_QUALIFICATION.json`）；调整步长、VA 对齐或 ELF 对齐不会改变 OS 基础页。当前 `candidate_decision=INCONCLUSIVE`；若无稳定净收益则维持 System/dense，回退时只将新建域切回合格路径，让存量域按原路径自然完成 `collect`/`drain`，严禁搬迁稳定地址或按超时强制释放。本工程预览与宿主检查均不构成 `MM-019` 正式发布资格。

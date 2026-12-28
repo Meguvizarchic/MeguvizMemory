@@ -11,6 +11,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -18,6 +19,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <thread>
+#include <vector>
 #if defined(_WIN32)
 #include <malloc.h>
 #endif
@@ -124,8 +126,12 @@ void abi_validation_and_failure_atomicity() {
     bad=b;bad.retain=nullptr;CHECK(mgmem_import_external_v1(d,&bad,&out)==MGMEM_INVALID_ARGUMENT);
     bad=b;bad.release=nullptr;CHECK(mgmem_import_external_v1(d,&bad,&out)==MGMEM_INVALID_ARGUMENT);
     bad=b;bad.alignment=0;CHECK(mgmem_import_external_v1(d,&bad,&out)==MGMEM_INVALID_ARGUMENT);
-    bad=b;bad.alignment=uint64_t{1}<<63;CHECK(mgmem_import_external_v1(d,&bad,&out)==MGMEM_INVALID_ARGUMENT);
+    bad=b;bad.alignment=uint64_t{1}<<63;
+    CHECK(mgmem_import_external_v1(d,&bad,&out)==(sizeof(size_t)<sizeof(uint64_t)?MGMEM_OVERFLOW:MGMEM_INVALID_ARGUMENT));
     bad=b;bad.capacity_bytes=std::numeric_limits<uint64_t>::max();bad.alignment=1;
+    CHECK(mgmem_import_external_v1(d,&bad,&out)==MGMEM_OVERFLOW);
+    bad=b;bad.data=reinterpret_cast<void *>(uintptr_t{4096});bad.alignment=16;
+    bad.capacity_bytes=static_cast<uint64_t>((std::numeric_limits<std::ptrdiff_t>::max)())+1;
     CHECK(mgmem_import_external_v1(d,&bad,&out)==MGMEM_OVERFLOW);
     // Exact upper bound base + capacity == UINTPTR_MAX passes overflow validation and hits soft budget 0.
     bad=b;bad.data=reinterpret_cast<void *>(std::numeric_limits<uintptr_t>::max()-15);bad.alignment=1;bad.capacity_bytes=16;
@@ -522,6 +528,74 @@ void poison_case(const char *name) {
     CHECK(mgmem_domain_drain_v1(d,0)==MGMEM_PROVIDER_ERROR && mgmem_domain_destroy_v1(d)==MGMEM_BUSY);
     std::printf("{\"suite\":\"mgmem-import-poison\",\"case\":\"%s\",\"status\":\"PASS\"}\n",name);std::fflush(stdout);std::_Exit(0);
 }
+
+void dekker_zero_to_one_concurrency_and_map_it_churn() {
+    // 1. TSan Dekker stress: 2 threads flipping foreign_count 0 <-> 1 <-> 2 while
+    //    2 threads concurrently allocate/release default SYSTEM blocks across shards.
+    alignas(64) static unsigned char region[2048]{};
+    auto *d_imp=make(MGMEM_SYSTEM,65536);
+    auto *d_def1=make(MGMEM_SYSTEM,65536);
+    auto *d_def2=make(MGMEM_SYSTEM,65536);
+    Owner owners[2];
+    std::atomic<bool> stop{false};
+    auto imp_fn=[&](unsigned idx) {
+        for(unsigned i=0;i<600;++i) {
+            auto desc=owners[idx].table(64,MGMEM_READ);
+            desc.data=region+idx*1024+(i%8)*64;
+            desc.alignment=64;
+            desc.external_id=UINT64_C(9000000)+uint64_t(idx)*100000+i;
+            mgmem_handle_v1 h{};
+            CHECK(mgmem_import_external_v1(d_imp,&desc,&h)==MGMEM_OK);
+            mgmem_borrow_v1 v{};
+            CHECK(mgmem_borrow_acquire_v1(d_imp,h,0,64,MGMEM_READ,&v)==MGMEM_OK);
+            CHECK(mgmem_borrow_release_v1(d_imp,v.lease)==MGMEM_OK);
+            CHECK(mgmem_release_v1(d_imp,h)==MGMEM_OK);
+        }
+    };
+    auto def_fn=[&](mgmem_domain *dom) {
+        while(!stop.load(std::memory_order_acquire)) {
+            mgmem_handle_v1 h{};
+            CHECK(mgmem_allocate_v1(dom,64,16,&h)==MGMEM_OK);
+            mgmem_borrow_v1 v{};
+            CHECK(mgmem_borrow_acquire_v1(dom,h,0,64,MGMEM_WRITE,&v)==MGMEM_OK);
+            static_cast<unsigned char *>(v.data)[0]=0x5a;
+            CHECK(mgmem_borrow_release_v1(dom,v.lease)==MGMEM_OK);
+            CHECK(mgmem_release_v1(dom,h)==MGMEM_OK);
+        }
+    };
+    std::thread ti0(imp_fn,0),ti1(imp_fn,1),td0(def_fn,d_def1),td1(def_fn,d_def2);
+    ti0.join();ti1.join();
+    stop.store(true,std::memory_order_release);
+    td0.join();td1.join();
+    CHECK(owners[0].refs==1 && owners[1].refs==1);
+    finish(d_def1);finish(d_def2);
+
+    // 2. Out-of-order O(1) map_it churn: 256 live imports released in prime-stride order
+    //    interleaved with fresh imports to verify foreign_map iterator stability and spares.
+    constexpr size_t kBatch=256;
+    alignas(64) static unsigned char bulk[kBatch*64]{};
+    Owner bulk_owner;
+    std::vector<mgmem_handle_v1> handles(kBatch);
+    for(size_t i=0;i<kBatch;++i) {
+        auto desc=bulk_owner.table(64,MGMEM_READ);
+        desc.data=bulk+i*64;desc.alignment=64;desc.external_id=UINT64_C(9500000)+i;
+        CHECK(mgmem_import_external_v1(d_imp,&desc,&handles[i])==MGMEM_OK);
+    }
+    CHECK(imported(d_imp).external_backing_count==kBatch);
+    for(size_t step=0;step<kBatch;++step) {
+        const size_t idx=(step*173)%kBatch;
+        CHECK(mgmem_release_v1(d_imp,handles[idx])==MGMEM_OK);
+        if((step&3)==0) {
+            auto desc=bulk_owner.table(64,MGMEM_READ);
+            desc.data=bulk+idx*64;desc.alignment=64;desc.external_id=UINT64_C(9600000)+step;
+            mgmem_handle_v1 re{};
+            CHECK(mgmem_import_external_v1(d_imp,&desc,&re)==MGMEM_OK);
+            CHECK(mgmem_release_v1(d_imp,re)==MGMEM_OK);
+        }
+    }
+    CHECK(imported(d_imp).external_backing_count==0 && bulk_owner.refs==1);
+    finish(d_imp);
+}
 } // namespace
 
 int main(int argc,char **argv) {
@@ -536,6 +610,7 @@ int main(int argc,char **argv) {
     pending_provider_survives_soft_reduction();release_keeps_charge_and_claim_until_callback();soft_arena_limit_and_cpp_raii();
     arena_import_budget_close_and_dedup();arena_import_does_not_supply_arena_storage();
     arena_import_pending_reservation_and_close();arena_checked_import_success();arena_import_release_callback_keeps_charge();
+    dekker_zero_to_one_concurrency_and_map_it_churn();
     // Preserve the v1 consumer's seven legacy groups; report new groups separately.
     std::printf("{\"suite\":\"mgmem-import-v1\",\"groups\":7,\"arena_groups\":5,\"checks\":%u,\"status\":\"PASS\"}\n",checks.load());
     return 0;

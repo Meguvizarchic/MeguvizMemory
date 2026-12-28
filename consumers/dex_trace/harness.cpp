@@ -101,7 +101,7 @@ int main(int argc, char **argv) {
         const auto end = input.tellg();
         if (end <= 0 || end > 32 * 1024 * 1024) return 2;
         std::vector<uint8_t> bytes(static_cast<size_t>(end));
-        input.seekg(0); if (!input.read(reinterpret_cast<char *>(bytes.data()), end)) return 2;
+        input.seekg(0); if (!input.read(reinterpret_cast<char *>(bytes.data()), static_cast<std::streamsize>(end))) return 2;
         const auto input_sha = image_trace::sha256_hex(bytes.data(), bytes.size());
         Recorder recorder; recorder.base = bytes.data(); recorder.size = bytes.size(); recorder.limit = static_cast<size_t>(max_events);
         recorder.events.reserve(static_cast<size_t>(max_events));

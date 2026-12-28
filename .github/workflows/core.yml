@@ -1,13 +1,19 @@
 name: core-and-installed-image
 on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+env:
+  PYTHONUTF8: "1"
 jobs:
   verify:
+    timeout-minutes: 60
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Configure
         run: cmake -S . -B build/core -DCMAKE_BUILD_TYPE=Release -DMGMEM_BUILD_JNI_HOST_TESTS=ON -DMGMEM_BUILD_BENCHMARKS=ON -DCMAKE_INSTALL_PREFIX=${{ github.workspace }}/install/host
       - name: Build
@@ -33,25 +39,18 @@ jobs:
       - name: Verify checked C++ adapter contracts
         run: ctest --test-dir build/cpp-checked-ci -C Release --output-on-failure
       - name: Allocation site classifier checks
-        env: {PYTHONUTF8: "1"}
         run: python tools/test_classify_allocation_sites.py
       - name: Shadow estimate checks
-        env: {PYTHONUTF8: "1"}
         run: python tools/test_shadow_estimate.py
       - name: Adoption policy validator checks
-        env: {PYTHONUTF8: "1"}
         run: python tools/test_validate_allocation_policy.py
       - name: Adoption chain stage 1 checks
-        env: {PYTHONUTF8: "1"}
         run: python tools/test_run_adoption.py
       - name: Adoption trace stage 2 checks
-        env: {PYTHONUTF8: "1"}
         run: python tools/test_stage2_traces.py
       - name: Adoption stage 3 checks
-        env: {PYTHONUTF8: "1"}
         run: python tools/test_stage3_guards.py
       - name: Adoption policy drift check
-        env: {PYTHONUTF8: "1"}
         run: python tools/run_adoption.py --inventory ALLOCATION_SITES.json --policy ALLOCATION_POLICY.json --out-dir build/adoption-ci
       - name: Historical paired archive tests
         run: python tools/test_audit_paired_archive.py
@@ -214,7 +213,7 @@ jobs:
         run: python tools/test_android_close_atomic.py
       - name: Windows close receipt real sharing regression
         if: runner.os == 'Windows'
-        run: python tools/test_android_close_atomic_windows.py --output artifacts/android-close-investigation-20261030/ci-atomic-windows.json
+        run: python tools/test_android_close_atomic_windows.py --output build/android-close-atomic-windows/ci-atomic-windows.json
       - name: Install
         run: cmake --install build/core --config Release
       - name: Configure Arena lookup benchmark
@@ -307,9 +306,33 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: python tools/verify_image_pressure.py --image-exe build/image/Release/mgmem_image_pressure_stability.exe --runtime-dir install/host/bin --out-dir build/image-pressure-fixtures --receipt artifacts/ci-image-pressure/receipt.json --cycles 4
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - name: Upload Linux artifacts
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: core-installed-${{ matrix.os }}
+          if-no-files-found: error
+          path: |
+            install/host
+            artifacts/ci-image
+            artifacts/ci-image-v2
+            artifacts/ci-research
+            artifacts/ci-packed
+            artifacts/ci-pressure
+            artifacts/ci-image-pressure
+            build/adoption-ci/receipt.json
+            build/adoption-ci/summary.json
+            build/core/Testing/Temporary/LastTest.log
+            build/arena-lookup-smoke-ci/receipt.json
+            build/arena-single-smoke-ci/receipt.json
+            build/arena-small-cost-smoke-ci/receipt.json
+            build/claim-release-smoke-ci/receipt.json
+      - name: Upload Windows artifacts
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: core-installed-${{ matrix.os }}
+          if-no-files-found: error
           path: |
             install/host
             artifacts/ci-image
@@ -322,7 +345,49 @@ jobs:
             build/adoption-ci/summary.json
             build/core/Testing/Temporary/LastTest.log
             build/capture-journal-ci/regression-receipt.json
+            build/android-close-atomic-windows/ci-atomic-windows.json
             build/arena-lookup-smoke-ci/receipt.json
             build/arena-single-smoke-ci/receipt.json
             build/arena-small-cost-smoke-ci/receipt.json
             build/claim-release-smoke-ci/receipt.json
+
+  linux-hardening:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build and verify gpu_ahb_gles host tests (Release)
+        run: |
+          cmake -S adapters/gpu_ahb_gles -B build/gpu-ahb-gles-ci -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/gpu-ahb-gles-ci --parallel 2
+          ctest --test-dir build/gpu-ahb-gles-ci --output-on-failure
+      - name: Build and verify gpu_ahb_gles host tests (ASan + UBSan + LSan)
+        env:
+          ASAN_OPTIONS: "detect_leaks=1:halt_on_error=1"
+          UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"
+        run: |
+          cmake -S adapters/gpu_ahb_gles -B build/gpu-ahb-gles-asan -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+          cmake --build build/gpu-ahb-gles-asan --parallel 2
+          ctest --test-dir build/gpu-ahb-gles-asan --output-on-failure
+      - name: Build, verify, and install static core (BUILD_SHARED_LIBS=OFF)
+        run: |
+          cmake -S . -B build/core-static -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DMGMEM_BUILD_JNI_HOST_TESTS=ON -DCMAKE_INSTALL_PREFIX=${{ github.workspace }}/install/static
+          cmake --build build/core-static --parallel 2
+          ctest --test-dir build/core-static --output-on-failure
+          cmake --install build/core-static
+      - name: Build zero-external-SDK standalone benchmarks
+        run: |
+          for bench_dir in cpp_borrow arena_reset_slope import_slope; do
+            cmake -S "bench/${bench_dir}" -B "build/bench-${bench_dir}-ci" -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=${{ github.workspace }}/install/static
+            cmake --build "build/bench-${bench_dir}-ci" --parallel 2
+          done
+          cmake -S bench/jni_cost -B build/bench-jni-cost-ci -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/bench-jni-cost-ci --parallel 2
+      - name: Build and verify core under ASan + UBSan + LSan
+        env:
+          ASAN_OPTIONS: "detect_leaks=1:halt_on_error=1"
+          UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"
+        run: |
+          cmake -S . -B build/core-asan -DCMAKE_BUILD_TYPE=Debug -DMGMEM_SANITIZE=ON -DMGMEM_BUILD_JNI_HOST_TESTS=ON
+          cmake --build build/core-asan --parallel 2
+          ctest --test-dir build/core-asan --output-on-failure

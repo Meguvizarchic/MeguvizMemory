@@ -852,6 +852,53 @@ void test_range_claim_index_and_shards() {
     }
     for (size_t s = 0; s < default_claim_shards; ++s) drop_claim(sharded[s]);
 
+    // Guardrail #2 invariant: foreign_count == 0 implies all three foreign tables are empty.
+    if (base_foreign == 0) {
+        TABLE_CHECK(registry.foreign_count_value() == 0);
+        TABLE_CHECK(registry.external_id_count() == 0 && registry.foreign_index_count() == 0 &&
+                    registry.overlap_claim_count() == 0);
+    }
+
+    // Guardrail #1: 0 -> 1 publish_owned_claim(foreign) conflict must still commit
+    // foreign_count (never roll back to 0) so subsequent publish_default_claim_local
+    // takes the slow path and detects overlap_claims.
+    {
+        Backing def_anchor{}, foreign_conflict{}, local_overlap{};
+        TABLE_CHECK(reserve_owned_claim(def_anchor, false, 2) == MGMEM_OK);
+        unsafe = false;
+        TABLE_CHECK(publish_owned_claim(def_anchor, region + 1024, 64, unsafe) == MGMEM_OK && !unsafe);
+
+        TABLE_CHECK(reserve_owned_claim(foreign_conflict, true) == MGMEM_OK);
+        unsafe = false;
+        TABLE_CHECK(publish_owned_claim(foreign_conflict, region + 1024, 64, unsafe) == MGMEM_PROVIDER_ERROR && unsafe);
+        TABLE_CHECK(registry.foreign_count_value() == base_foreign + 1);
+        TABLE_CHECK(registry.overlap_claim_count() == 1);
+
+        // Drop the default anchor while the conflicting foreign overlap claim remains live,
+        // then verify publish_default_claim_local still catches the overlap via slow path.
+        drop_claim(def_anchor);
+        std::list<RangeClaim> local_claim;
+        mgmem_domain dummy{};
+        dummy.id = 7;
+        TABLE_CHECK(reserve_default_claim_local(dummy, 11, local_claim, local_overlap) == MGMEM_OK);
+        unsafe = false;
+        TABLE_CHECK(publish_default_claim_local(local_claim, local_overlap, region + 1040, 16, unsafe) == MGMEM_PROVIDER_ERROR && unsafe);
+        drop_claim(local_overlap);
+        drop_claim(foreign_conflict);
+
+        // Also exercise publish_default_claim_local fast path when foreign_count == 0.
+        if (base_foreign == 0) {
+            TABLE_CHECK(registry.foreign_count_value() == 0 && registry.overlap_claim_count() == 0 &&
+                        registry.foreign_index_count() == 0 && registry.external_id_count() == 0);
+            Backing local_ok{};
+            std::list<RangeClaim> fast_claim;
+            TABLE_CHECK(reserve_default_claim_local(dummy, 13, fast_claim, local_ok) == MGMEM_OK);
+            unsafe = true;
+            TABLE_CHECK(publish_default_claim_local(fast_claim, local_ok, region + 2048, 32, unsafe) == MGMEM_OK && !unsafe);
+            drop_claim(local_ok);
+        }
+    }
+
     TABLE_CHECK(registry.default_claim_count() == base_default);
     TABLE_CHECK(registry.foreign_claim_count() == base_foreign);
     TABLE_CHECK(registry.foreign_index_count() == base_index);

@@ -14,11 +14,16 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <ostream>
 #include <stdexcept>
+#include <vector>
 #if defined(_WIN32)
 #ifndef NOMINMAX
 #define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
 #endif
 #include <fcntl.h>
 #include <io.h>
@@ -30,8 +35,21 @@
 namespace {
 thread_local mgmem_dex_trace_v2::Recorder *active = nullptr;
 
+struct FreeDeleter {
+    void operator()(char *p) const noexcept { std::free(p); }
+};
+
 uint64_t event_limit() {
+#if defined(_MSC_VER)
+    char *raw = nullptr;
+    std::size_t raw_size = 0;
+    const errno_t err = _dupenv_s(&raw, &raw_size, "MGMEM_DEX_TRACE_MAX_EVENTS");
+    const std::unique_ptr<char, FreeDeleter> holder(raw);
+    if (err != 0) throw std::runtime_error("trace_limit_invalid");
+    const char *text = holder.get();
+#else
     const char *text = std::getenv("MGMEM_DEX_TRACE_MAX_EVENTS");
+#endif
     if (!text) return mgmem_dex_trace_v2::DEFAULT_EVENTS;
     if (!*text) throw std::runtime_error("trace_limit_invalid");
     uint64_t value = 0;
@@ -94,7 +112,7 @@ bool Recorder::append(const uint8_t *data, std::size_t size) noexcept {
     return true;
 }
 void Recorder::enter(const void *base, uint64_t size) {
-    if (active || entered_ || !base || !size || size > MAX_INPUT || size > std::numeric_limits<uint32_t>::max()) {
+    if (active || entered_ || !base || !size || size > MAX_INPUT_BYTES || size > (std::numeric_limits<uint32_t>::max)()) {
         fail(Failure::SCOPE_INVALID); throw std::runtime_error("trace_scope_invalid");
     }
     try {
@@ -121,7 +139,7 @@ void Recorder::record(std::span<const uint8_t> input, uint64_t offset, uint32_t 
     if (attempted_ < limit_ + 1) ++attempted_; else attempted_capped_ = true;
     if (!entered_ || left_ || active != this) { fail(Failure::SCOPE_INVALID); return; }
     if (input.data() != base_ || input.size() != size_) { fail(Failure::SPAN_MISMATCH); return; }
-    if (offset >= size_ || offset > std::numeric_limits<uint32_t>::max()) { fail(Failure::OFFSET_OUT_OF_RANGE); return; }
+    if (offset >= size_ || offset > (std::numeric_limits<uint32_t>::max)()) { fail(Failure::OFFSET_OUT_OF_RANGE); return; }
     if (!((site >= 1 && site <= 31) || site == 1001)) { fail(Failure::SITE_INVALID); return; }
     if (recorded_ >= limit_) { fail(Failure::EVENT_LIMIT); return; }
     // After any failure, retain the first category; do not append more bytes.
@@ -164,13 +182,13 @@ std::string core_module_path_hex() {
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                             reinterpret_cast<LPCWSTR>(reinterpret_cast<uintptr_t>(&mgmem_abi_version_v1)), &module))
         throw std::runtime_error("core_module_identity_unavailable");
-    wchar_t buffer[32768];
-    DWORD count = GetModuleFileNameW(module, buffer, static_cast<DWORD>(sizeof(buffer) / sizeof(buffer[0])));
-    if (!count || count >= sizeof(buffer) / sizeof(buffer[0])) throw std::runtime_error("core_module_identity_unavailable");
-    int size = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, buffer, static_cast<int>(count), nullptr, 0, nullptr, nullptr);
+    std::vector<wchar_t> buffer(32768);
+    DWORD count = GetModuleFileNameW(module, buffer.data(), static_cast<DWORD>(buffer.size()));
+    if (!count || count >= buffer.size()) throw std::runtime_error("core_module_identity_unavailable");
+    int size = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, buffer.data(), static_cast<int>(count), nullptr, 0, nullptr, nullptr);
     if (size <= 0) throw std::runtime_error("core_module_identity_unavailable");
     path.resize(static_cast<std::size_t>(size));
-    if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, buffer, static_cast<int>(count), path.data(), size, nullptr, nullptr) != size)
+    if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, buffer.data(), static_cast<int>(count), path.data(), size, nullptr, nullptr) != size)
         throw std::runtime_error("core_module_identity_unavailable");
 #else
     Dl_info info{};

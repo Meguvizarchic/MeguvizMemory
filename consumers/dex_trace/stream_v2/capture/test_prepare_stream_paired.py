@@ -11,7 +11,7 @@
 import hashlib
 import json
 from pathlib import Path
-import secrets
+import tempfile
 import unittest
 from unittest import mock
 
@@ -22,7 +22,11 @@ class StreamPairedContracts(unittest.TestCase):
     def setUp(self):
         self.source = subject.ROOT / 'consumers/dex/paired_v2.cpp'
         self.original = self.source.read_bytes()
-        self.stage = subject.ROOT / 'build' / ('stream-v2-paired-contract-' + secrets.token_hex(12))
+        build = subject.ROOT / 'build'
+        build.mkdir(exist_ok=True)
+        self.temp = tempfile.TemporaryDirectory(prefix='stream-v2-paired-contract-', dir=build)
+        self.addCleanup(self.temp.cleanup)
+        self.stage = Path(self.temp.name) / 'stage'
 
     def test_transform_scope_and_order(self):
         output = subject.transform(self.original).decode('utf-8')

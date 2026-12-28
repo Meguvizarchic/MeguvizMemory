@@ -105,6 +105,7 @@ class FakeADB:
 
 class CaptureFixtures(unittest.TestCase):
     def setUp(self):
+        (ROOT / "build").mkdir(exist_ok=True)
         self.temporary = tempfile.TemporaryDirectory(prefix="capture-v2-fake-", dir=ROOT / "build")
         self.addCleanup(self.temporary.cleanup)
         self.base = Path(self.temporary.name)
@@ -185,7 +186,7 @@ class CaptureFixtures(unittest.TestCase):
         self.assertEqual(fake.calls, [])
 
     def test_expired_admission_is_rejected_before_first_adb(self):
-        admission = json.loads(self.admission.read_text())
+        admission = json.loads(self.admission.read_text(encoding="utf-8"))
         admission["expires_at_utc"] = (datetime.now(timezone.utc)-timedelta(seconds=1)).isoformat()
         save(self.admission, admission)
         fake = FakeADB(self.protocol)
@@ -243,13 +244,13 @@ class CaptureFixtures(unittest.TestCase):
         self.assertEqual(fake.calls,[])
 
     def test_source_closure_drift_rejected_before_adb_and_at_final_check(self):
-        path=self.base/"source.cc";path.write_text("original source")
+        path=self.base/"source.cc";path.write_text("original source",encoding="utf-8")
         self.protocol["freeze"]["source_closure"]=[{"path":path.relative_to(ROOT).as_posix(),
             "sha256":hashlib.sha256(path.read_bytes()).hexdigest()}]
         self.plan=make_plan(self.protocol);save(self.protocol_path,self.protocol);save(self.plan_path,self.plan)
         runner=self.runner("source-closure")
         try:
-            runner.validate();path.write_text("changed source")
+            runner.validate();path.write_text("changed source",encoding="utf-8")
             with self.assertRaisesRegex(RuntimeError,"source_closure_changed_during_capture"):
                 runner.check_immutable(include_source=True)
         finally:

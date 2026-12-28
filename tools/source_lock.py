@@ -62,7 +62,7 @@ def scoped_files(root: Path, directories: tuple[str, ...], output: Path):
     for path in sorted(root.iterdir(), key=lambda item: item.name):
         if (path.is_file() and not path.is_symlink() and allowed(path) and path.resolve() != output and
             (path.suffix.lower() in {".md", ".json", ".cmake", ".txt"} or
-             path.name in {"CMakeLists.txt", "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES", ".gitignore", ".gitattributes"})):
+             path.name in {"CMakeLists.txt", "LICENSE", "LICENSE-APACHENC", "NOTICE", "THIRD_PARTY_NOTICES", ".gitignore", ".gitattributes"})):
             yield path
 
 
@@ -74,19 +74,19 @@ def git_identity(root: Path) -> dict:
         command = ["git", "-c", "safe.directory=" + root.as_posix(),
                    "-c", "core.fsmonitor=false", "-C", str(root)]
         top = subprocess.run(command + ["rev-parse", "--show-toplevel"],
-                             capture_output=True, text=True, timeout=10, check=False)
+                             capture_output=True, text=True, encoding="utf-8", timeout=10, check=False)
         if top.returncode != 0 or Path(top.stdout.strip()).resolve() != root:
             return {"head": None, "dirty": None, "state": "FROZEN_INPUT_WITHOUT_INDEPENDENT_GIT_ROOT"}
         head = subprocess.run(command + ["rev-parse", "HEAD"],
-                              capture_output=True, text=True, timeout=10, check=False)
+                              capture_output=True, text=True, encoding="utf-8", timeout=10, check=False)
         if head.returncode != 0:
             return {"head": None, "dirty": None, "state": "NO_ACCESSIBLE_GIT_HEAD"}
         status = subprocess.run(command + ["status", "--porcelain", "--untracked-files=normal"],
-                                capture_output=True, text=True, timeout=10, check=False)
+                                capture_output=True, text=True, encoding="utf-8", timeout=10, check=False)
         return {"head": head.stdout.strip(),
                 "dirty": bool(status.stdout.strip()) if status.returncode == 0 else None,
                 "state": "READ_ONLY_LOCAL_CHECK"}
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.TimeoutExpired, UnicodeError):
         return {"head": None, "dirty": None, "state": "GIT_UNAVAILABLE"}
 
 

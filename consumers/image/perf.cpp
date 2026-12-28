@@ -198,7 +198,7 @@ int main(int argc,char **argv) {
         require(file.is_open(),"cannot open input"); const auto length=file.tellg();
         require(length>0 && static_cast<u64>(length)<=3ull*8*1024*1024+4096,"input outside bounded size");
         file_bytes=static_cast<u64>(length); source.resize(static_cast<size_t>(file_bytes));
-        file.seekg(0); file.read(reinterpret_cast<char *>(source.data()),length);
+        file.seekg(0); file.read(reinterpret_cast<char *>(source.data()), static_cast<std::streamsize>(length));
         require(static_cast<u64>(file.gcount())==file_bytes,"truncated file read"); file.close();
         size_t offset=0;
         require(token(source,offset)=="P6","expected P6 PPM"); width=number(token(source,offset)); height=number(token(source,offset));

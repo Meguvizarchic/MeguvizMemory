@@ -15,12 +15,13 @@ a new workspace build directory; they are synthetic I/O tests, not device data.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import ctypes
 from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
-import secrets
+import tempfile
 import threading
 import time
 from types import SimpleNamespace
@@ -155,13 +156,13 @@ def journal_recovery(directory):
     assert "PRIVATE_MARKER_NEVER_PERSIST" not in journal.read_text(encoding="utf-8")
     runner.receipt["state"] = "PASS"
     runner.save()  # State transition must publish immediately despite throttle.
-    assert json.loads((output / "pilot-receipt.json").read_text())["state"] == "PASS"
+    assert json.loads((output / "pilot-receipt.json").read_text(encoding="utf-8"))["state"] == "PASS"
     runner.receipt["completed_at_utc"] = "synthetic-final-marker"
     runner.save(force=True)
-    final = json.loads((output / "pilot-receipt.json").read_text())
+    final = json.loads((output / "pilot-receipt.json").read_text(encoding="utf-8"))
     assert final["completed_at_utc"] == "synthetic-final-marker"
     assert final["commands"] == [recovered[1], recovered[2]]
-    assert "PRIVATE_MARKER_NEVER_PERSIST" not in (output / "pilot-receipt.json").read_text()
+    assert "PRIVATE_MARKER_NEVER_PERSIST" not in (output / "pilot-receipt.json").read_text(encoding="utf-8")
     return {"events": len(events), "recovered_commands": len(recovered),
             "duplicate_unchanged_save_suppressed": True, "state_and_final_forced_snapshot": True,
             "private_inventory_excluded": True}
@@ -174,18 +175,27 @@ def main():
     if os.name != "nt":
         parser.error("requires real Windows file-sharing semantics; no simulated PASS")
     root = Path(__file__).resolve().parents[1]
-    output = args.out_dir.resolve() if args.out_dir else root / "build" / ("capture-journal-regression-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ-") + secrets.token_hex(4))
-    if not output.is_relative_to(root / "build") or output.exists():
-        parser.error("select a new output directory inside workspace build")
-    output.mkdir(parents=True, exist_ok=False)
-    report = {"scope": "SYNTHETIC_WINDOWS_FILE_IO_REGRESSION_NOT_DEVICE_OR_PERFORMANCE_EVIDENCE", "all_passed": False}
-    try:
-        report["atomic_replace"] = reader_conflicts(output)
-        report["journal"] = journal_recovery(output)
-        report["all_passed"] = True
-    finally:
-        write_json(output / "regression-receipt.json", report)
-    print(json.dumps({"all_passed": report["all_passed"], "receipt": str(output / "regression-receipt.json")}))
+    build_dir = root / "build"
+    build_dir.mkdir(exist_ok=True)
+    if args.out_dir:
+        output = args.out_dir.resolve()
+        if not output.is_relative_to(build_dir.resolve()) or output == build_dir.resolve() or output.exists():
+            parser.error("select a new output directory inside workspace build")
+        output.mkdir(parents=True, exist_ok=False)
+        scope = contextlib.nullcontext(output)
+    else:
+        prefix = "capture-journal-regression-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ-")
+        scope = tempfile.TemporaryDirectory(prefix=prefix, dir=build_dir)
+    with scope as active:
+        out_path = Path(active)
+        report = {"scope": "SYNTHETIC_WINDOWS_FILE_IO_REGRESSION_NOT_DEVICE_OR_PERFORMANCE_EVIDENCE", "all_passed": False}
+        try:
+            report["atomic_replace"] = reader_conflicts(out_path)
+            report["journal"] = journal_recovery(out_path)
+            report["all_passed"] = True
+        finally:
+            write_json(out_path / "regression-receipt.json", report)
+        print(json.dumps({"all_passed": report["all_passed"], "receipt": str(out_path / "regression-receipt.json")}))
 
 
 if __name__ == "__main__":

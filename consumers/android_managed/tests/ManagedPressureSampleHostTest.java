@@ -56,6 +56,9 @@ public final class ManagedPressureSampleHostTest {
         boolean failedOpen = false;
         try { failed.openOnWorker(); } catch (IllegalStateException expected) { failedOpen = true; }
         if (!failedOpen || failingContext.registered != 1) throw new AssertionError("failure was not reported");
+        boolean rejectedPartial = false;
+        try { failed.submitSyntheticCriticalOnWorker(); } catch (IllegalStateException expected) { rejectedPartial = true; }
+        if (!rejectedPartial) throw new AssertionError("partially opened session accepted an event");
         if (!failed.closeOnWorker()) throw new AssertionError("partially opened domain was not cleaned up");
         System.out.println("PASS: host JNI, synthetic event, and stub callback lifecycle; no Android runtime");
     }

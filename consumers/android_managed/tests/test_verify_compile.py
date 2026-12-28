@@ -72,6 +72,20 @@ class ArchiveContracts(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify.verify_classes(blob)
 
+    def test_traversal_abi_and_oversized_classes_rejected(self):
+        for bad_abi in ('..', '.', 'arm64\\v8a'):
+            entries = [(f'jni/{bad_abi}/libmgmem.so', b'core'),
+                       (f'jni/{bad_abi}/libmgmem_pressure_jni.so', b'jni')]
+            with self.subTest(bad_abi=bad_abi), self.assertRaises(ValueError):
+                verify.extract_classpath(aar(entries))
+        old_limit = verify.MAX_CLASSES_BYTES
+        try:
+            verify.MAX_CLASSES_BYTES = 16
+            with self.assertRaises(ValueError):
+                verify.extract_classpath(aar(self.native))
+        finally:
+            verify.MAX_CLASSES_BYTES = old_limit
+
 
 if __name__ == '__main__':
     unittest.main()

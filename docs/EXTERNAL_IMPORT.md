@@ -44,4 +44,4 @@ ABI `1.1` 新增了 `mgmem_import_external_v1`、`mgmem_domain_import_snapshot_v
 
 ## 适用范围与验证说明
 
-`tests/import_tests.cpp` 的 7 组常规测试覆盖参数/溢出/预算前拒绝、`retain` 失败原子性、重复 ID/重叠/跨 `domain` 拒绝、自有存储别名、只读与全范围互斥、关闭竞争、进行中导入/provider 软降预算、回调期间计费保持、跨线程最终释放以及 C++ RAII 延寿，正常路径全部归零销毁。3 个独立的 `--poison-*` 用例通过注入回调违约或别名冲突验证隔离保留逻辑后以 `_Exit` 结束，不代表正常回收。ASan 与 Release 回归分别执行，宿主测试通过不代表 Android 加载器、16 KiB 页、MTE 或设备性能资格。
+`tests/import_tests.cpp` 的 12 组常规测试（7 组传统外部导入 + 5 组 Arena 外部导入）覆盖参数/溢出/预算前拒绝、`retain` 失败原子性、重复 ID/重叠/跨 `domain` 拒绝、自有存储别名、只读与全范围互斥、关闭竞争、进行中导入/provider 软降预算、回调期间计费保持、跨线程最终释放以及 C++ RAII 延寿，正常路径全部归零销毁。4 个独立的 `--poison-*` 用例（含 `--poison-arena-checked`）通过注入回调违约或别名冲突验证隔离保留逻辑后以 `_Exit` 结束，不代表正常回收。ASan 与 Release 回归分别执行，宿主测试通过不代表 Android 加载器、16 KiB 页、MTE 或设备性能资格。

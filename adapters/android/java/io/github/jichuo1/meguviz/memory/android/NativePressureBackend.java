@@ -105,12 +105,13 @@ public final class NativePressureBackend implements MemoryPressureAdapter.Backen
                 }
             }
         }
-        if (status != 0 && !(alreadyAccepted && status == 7))
+        if (status != 0 && !(alreadyAccepted && (status == 6 || status == 7)))
             throw new IllegalStateException("cleanup admission failed: " + status);
     }
     @Override public boolean awaitClosed(long timeoutMillis) {
         if (timeoutMillis < 0 || timeoutMillis > 60_000) throw new IllegalArgumentException("bounded timeout required");
-        if (timeoutMillis>0 && Looper.myLooper()==Looper.getMainLooper())
+        Looper mainLooper = Looper.getMainLooper();
+        if (timeoutMillis>0 && mainLooper!=null && Looper.myLooper()==mainLooper)
             throw new IllegalStateException("positive close waits require a worker thread");
         if (!closing.get()) return false;
         nativePollCompletion(registration);

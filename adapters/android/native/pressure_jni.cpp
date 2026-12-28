@@ -299,7 +299,11 @@ void reap(u64 id,const std::shared_ptr<Bridge> &state) noexcept {
     }
 }
 mgmem_status schedule_close(u64 id) noexcept {
-    auto state=bridge(id);if(!state)return MGMEM_IS_CLOSED;
+    std::shared_ptr<Bridge> state;
+    try { state=bridge(id); }
+    catch (const std::bad_alloc &) { return MGMEM_OUT_OF_MEMORY; }
+    catch (...) { return MGMEM_PROVIDER_ERROR; }
+    if(!state)return MGMEM_IS_CLOSED;
     unsigned expected=close_open;
     if(!state->closing.compare_exchange_strong(expected,close_starting))
         return expected==close_admitted?MGMEM_OK:MGMEM_BUSY;
@@ -382,11 +386,11 @@ mgmem_status register_bridge(mgmem_domain *domain,const mgmem_domain_lifetime_v1
 }
 }
 
-extern "C" MGMEM_PRESSURE_API mgmem_status mgmem_android_pressure_register_v1(mgmem_domain *domain,
+extern "C" MGMEM_ANDROID_JNI_API mgmem_status mgmem_android_pressure_register_v1(mgmem_domain *domain,
     const mgmem_domain_lifetime_v1 *lifetime,const mgmem_pressure_options_v1 *options,u64 *out) {
     return register_bridge(domain,lifetime,options,nullptr,nullptr,out);
 }
-extern "C" MGMEM_PRESSURE_API mgmem_status mgmem_android_pressure_unregister_v1(u64 registration) {
+extern "C" MGMEM_ANDROID_JNI_API mgmem_status mgmem_android_pressure_unregister_v1(u64 registration) {
     return schedule_close(registration);
 }
 
@@ -445,69 +449,85 @@ extern "C" JNIEXPORT jlong JNICALL JNI_NAME(nativeCreate)(JNIEnv *env,jclass,jlo
         return 0;
     }
 }
-extern "C" JNIEXPORT jboolean JNICALL JNI_NAME(nativeExists)(JNIEnv *,jclass,jlong token) {return token>0 && bridge(token)?JNI_TRUE:JNI_FALSE;}
+extern "C" JNIEXPORT jboolean JNICALL JNI_NAME(nativeExists)(JNIEnv *,jclass,jlong token) {
+    try { return token>0 && bridge(static_cast<u64>(token))?JNI_TRUE:JNI_FALSE; }
+    catch (...) { return JNI_FALSE; }
+}
 extern "C" JNIEXPORT jint JNICALL JNI_NAME(nativeBind)(JNIEnv *env,jclass,jlong token,jobject listener,jlongArray buffer) {
-    auto state=token>0?bridge(token):nullptr;
-    if(!state || !listener || !buffer)return MGMEM_INVALID_ARGUMENT;
-    const auto length=env->GetArrayLength(buffer);
-    if(env->ExceptionCheck() || length!=16)return MGMEM_INVALID_ARGUMENT;
-    {
-        std::lock_guard<std::mutex> lock(state->mutex);
-        if(state->closing.load() || state->listener || state->done)return MGMEM_BUSY;
-    }
-    JavaBinding binding;mgmem_status result=MGMEM_OUT_OF_MEMORY;
-    if(prepare_binding(env,listener,buffer,binding)) {
-        std::lock_guard<std::mutex> lock(state->mutex);
-        if(state->closing.load() || state->listener || state->done)result=MGMEM_BUSY;
-        else {
-            state->vm=binding.vm;state->listener=binding.listener;state->final_buffer=binding.buffer;state->completion_method=binding.method;
-            binding.listener=nullptr;binding.buffer=nullptr;
-            result=MGMEM_OK;
+    JavaBinding binding;
+    try {
+        auto state=token>0?bridge(static_cast<u64>(token)):nullptr;
+        if(!state || !listener || !buffer)return MGMEM_INVALID_ARGUMENT;
+        const auto length=env->GetArrayLength(buffer);
+        if(env->ExceptionCheck() || length!=16)return MGMEM_INVALID_ARGUMENT;
+        {
+            std::lock_guard<std::mutex> lock(state->mutex);
+            if(state->closing.load() || state->listener || state->done)return MGMEM_BUSY;
         }
-    }
-    if(result!=MGMEM_OK) {
+        mgmem_status result=MGMEM_OUT_OF_MEMORY;
+        if(prepare_binding(env,listener,buffer,binding)) {
+            std::lock_guard<std::mutex> lock(state->mutex);
+            if(state->closing.load() || state->listener || state->done)result=MGMEM_BUSY;
+            else {
+                state->vm=binding.vm;state->listener=binding.listener;state->final_buffer=binding.buffer;state->completion_method=binding.method;
+                binding.listener=nullptr;binding.buffer=nullptr;
+                result=MGMEM_OK;
+            }
+        }
+        if(result!=MGMEM_OK) {
+            release_binding(env,binding);
+        }
+        return result;
+    } catch (...) {
         release_binding(env,binding);
+        return MGMEM_PROVIDER_ERROR;
     }
-    return result;
 }
 extern "C" JNIEXPORT jint JNICALL JNI_NAME(nativeNotify)(JNIEnv *,jclass,jlong token,jint pressure) {
-    auto state=token>0?bridge(token):nullptr;
-    if (!state || state->closing.load()) return MGMEM_IS_CLOSED;
-    std::unique_lock<std::mutex> lock(state->mutex,std::try_to_lock);
-    if (!lock.owns_lock()) return MGMEM_BUSY;
-    if (state->closing.load() || !state->control) return MGMEM_IS_CLOSED;
-    return mgmem_pressure_notify_v1(state->control,static_cast<uint32_t>(pressure));
+    try {
+        auto state=token>0?bridge(static_cast<u64>(token)):nullptr;
+        if (!state || state->closing.load()) return MGMEM_IS_CLOSED;
+        std::unique_lock<std::mutex> lock(state->mutex,std::try_to_lock);
+        if (!lock.owns_lock()) return MGMEM_BUSY;
+        if (state->closing.load() || !state->control) return MGMEM_IS_CLOSED;
+        return mgmem_pressure_notify_v1(state->control,static_cast<uint32_t>(pressure));
+    } catch (...) { return MGMEM_PROVIDER_ERROR; }
 }
 extern "C" JNIEXPORT jlongArray JNICALL JNI_NAME(nativeSnapshot)(JNIEnv *env,jclass,jlong token) {
-    auto state=token>0?bridge(token):nullptr;
-    if (!state) return nullptr;
-    jlong values[16];
-    {
-        std::unique_lock<std::mutex> lock(state->mutex,std::try_to_lock);
-        if (!lock.owns_lock()) return nullptr;
-        mgmem_pressure_snapshot_v1 observed=state->final_snapshot;
-        if (!state->done && state->control && mgmem_pressure_snapshot_v1_get(state->control,&observed,sizeof(observed))!=MGMEM_OK) return nullptr;
-        if (state->owned && state->owned->domain && !state->done) {
-            if(mgmem_domain_snapshot_v1(state->owned->domain,&observed.domain,sizeof(observed.domain))!=MGMEM_OK)return nullptr;
-            const auto &d=observed.domain;
-            if(d.backing_bytes>std::numeric_limits<u64>::max()-d.reserved_bytes)return nullptr;
-            const u64 charged=d.backing_bytes+d.reserved_bytes;
-            observed.over_budget_bytes=charged>d.budget_bytes?charged-d.budget_bytes:0;
+    try {
+        auto state=token>0?bridge(static_cast<u64>(token)):nullptr;
+        if (!state) return nullptr;
+        jlong values[16];
+        {
+            std::unique_lock<std::mutex> lock(state->mutex,std::try_to_lock);
+            if (!lock.owns_lock()) return nullptr;
+            mgmem_pressure_snapshot_v1 observed=state->final_snapshot;
+            if (!state->done && state->control && mgmem_pressure_snapshot_v1_get(state->control,&observed,sizeof(observed))!=MGMEM_OK) return nullptr;
+            if (state->owned && state->owned->domain && !state->done) {
+                if(mgmem_domain_snapshot_v1(state->owned->domain,&observed.domain,sizeof(observed.domain))!=MGMEM_OK)return nullptr;
+                const auto &d=observed.domain;
+                if(d.backing_bytes>std::numeric_limits<u64>::max()-d.reserved_bytes)return nullptr;
+                const u64 charged=d.backing_bytes+d.reserved_bytes;
+                observed.over_budget_bytes=charged>d.budget_bytes?charged-d.budget_bytes:0;
+            }
+            snapshot_values(state,observed,values);
         }
-        snapshot_values(state,observed,values);
-    }
-    auto result=env->NewLongArray(16);
-    if(!result || env->ExceptionCheck()) return nullptr;
-    env->SetLongArrayRegion(result,0,16,values);
-    return env->ExceptionCheck()?nullptr:result;
+        auto result=env->NewLongArray(16);
+        if(!result || env->ExceptionCheck()) return nullptr;
+        env->SetLongArrayRegion(result,0,16,values);
+        return env->ExceptionCheck()?nullptr:result;
+    } catch (...) { return nullptr; }
 }
-extern "C" JNIEXPORT jint JNICALL JNI_NAME(nativeBeginClose)(JNIEnv *,jclass,jlong token) {return token>0?schedule_close(token):MGMEM_IS_CLOSED;}
+extern "C" JNIEXPORT jint JNICALL JNI_NAME(nativeBeginClose)(JNIEnv *,jclass,jlong token) {return token>0?schedule_close(static_cast<u64>(token)):MGMEM_IS_CLOSED;}
 extern "C" JNIEXPORT void JNICALL JNI_NAME(nativePollCompletion)(JNIEnv *env,jclass,jlong token) {
-    auto state=token>0?bridge(token):nullptr;if(state)publish_closed(token,state,env);
+    try {
+        auto state=token>0?bridge(static_cast<u64>(token)):nullptr;
+        if(state)publish_closed(static_cast<u64>(token),state,env);
+    } catch (...) {}
 }
 extern "C" JNIEXPORT jlong JNICALL JNI_NAME(nativeHoldProbe)(JNIEnv *env,jclass,jlong token,jlong bytes) {
     try {
-        auto state=token>0?bridge(token):nullptr;
+        auto state=token>0?bridge(static_cast<u64>(token)):nullptr;
         if (!state || bytes<=0 || bytes>64*1024*1024) {fail(env,"invalid probe");return 0;}
         const char *failure=nullptr;
         std::shared_ptr<Probe> item;
@@ -573,11 +593,13 @@ extern "C" JNIEXPORT jlong JNICALL JNI_NAME(nativeHoldProbe)(JNIEnv *env,jclass,
     } catch (...) {fail(env,"probe creation failed");return 0;}
 }
 extern "C" JNIEXPORT jboolean JNICALL JNI_NAME(nativeReadProbe)(JNIEnv *,jclass,jlong token) {
-    auto item=token>0?probe(token):nullptr;if(!item)return JNI_FALSE;
-    std::lock_guard<std::mutex> lock(item->mutex);
-    return item->view.data && item->view.length>0 &&
-        static_cast<const unsigned char *>(item->view.data)[0]==0x5a &&
-        static_cast<const unsigned char *>(item->view.data)[item->view.length-1]==0x5a?JNI_TRUE:JNI_FALSE;
+    try {
+        auto item=token>0?probe(static_cast<u64>(token)):nullptr;if(!item)return JNI_FALSE;
+        std::lock_guard<std::mutex> lock(item->mutex);
+        return item->view.data && item->view.length>0 &&
+            static_cast<const unsigned char *>(item->view.data)[0]==0x5a &&
+            static_cast<const unsigned char *>(item->view.data)[item->view.length-1]==0x5a?JNI_TRUE:JNI_FALSE;
+    } catch (...) { return JNI_FALSE; }
 }
 extern "C" JNIEXPORT void JNICALL JNI_NAME(nativeReleaseProbe)(JNIEnv *,jclass,jlong token) {
     if (token<=0) return;

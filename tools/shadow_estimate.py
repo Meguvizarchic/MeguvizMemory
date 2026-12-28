@@ -443,17 +443,18 @@ def main(argv=None) -> int:
         if args.sweep:
             report = attach_sweep(report, epochs, args.prepared_alignment, args.budget,
                                   thresholds=overrides, preset=args.preset)
+        report["trace_sha256"] = hashlib.sha256(raw).hexdigest()
+        if args.site:
+            report["site"] = args.site
+        text = json.dumps(report, indent=2, ensure_ascii=False) + "\n"
+        if args.output:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_text(text, encoding="utf-8", newline="\n")
+        else:
+            print(text, end="")
     except (OSError, UnicodeDecodeError, json.JSONDecodeError, TraceError) as failure:
         print(f"shadow_estimate: {failure}", file=sys.stderr)
         return 1
-    report["trace_sha256"] = hashlib.sha256(raw).hexdigest()
-    if args.site:
-        report["site"] = args.site
-    text = json.dumps(report, indent=2, ensure_ascii=False) + "\n"
-    if args.output:
-        args.output.write_text(text, encoding="utf-8")
-    else:
-        print(text, end="")
     return 0
 
 

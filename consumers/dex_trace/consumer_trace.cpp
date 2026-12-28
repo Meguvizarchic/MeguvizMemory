@@ -12,9 +12,17 @@
 #include <mgmem/mgmem.h>
 #include <cstdlib>
 #include <limits>
+#include <memory>
 #include <ostream>
 #include <stdexcept>
+#include <vector>
 #if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
 #include <windows.h>
 #else
 #include <dlfcn.h>
@@ -22,8 +30,20 @@
 
 namespace {
 thread_local mgmem_dex_trace::Recorder *active = nullptr;
+struct FreeDeleter {
+    void operator()(char *p) const noexcept { std::free(p); }
+};
 size_t event_limit() {
+#if defined(_MSC_VER)
+    char *raw = nullptr;
+    std::size_t raw_size = 0;
+    const errno_t err = _dupenv_s(&raw, &raw_size, "MGMEM_DEX_TRACE_MAX_EVENTS");
+    const std::unique_ptr<char, FreeDeleter> holder(raw);
+    if (err != 0) throw std::runtime_error("trace_limit_invalid");
+    const char *text = holder.get();
+#else
     const char *text = std::getenv("MGMEM_DEX_TRACE_MAX_EVENTS");
+#endif
     if (!text) return 250000;
     if (!*text) throw std::runtime_error("trace_limit_invalid");
     size_t value = 0;
@@ -55,7 +75,7 @@ const char *Recorder::failure_name() const noexcept {
     return "SCOPE_INVALID";
 }
 void Recorder::enter(const void *base, uint64_t size) {
-    if (active || entered_ || !base || !size || size > std::numeric_limits<std::size_t>::max()) {
+    if (active || entered_ || !base || !size || size > (std::numeric_limits<std::size_t>::max)()) {
         fail(Failure::SCOPE_INVALID); throw std::runtime_error("trace_scope_invalid");
     }
     try {
@@ -113,13 +133,13 @@ std::string core_module_path_hex() {
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                             reinterpret_cast<LPCWSTR>(reinterpret_cast<uintptr_t>(&mgmem_abi_version_v1)), &module))
         throw std::runtime_error("core_module_identity_unavailable");
-    wchar_t buffer[32768];
-    DWORD count = GetModuleFileNameW(module, buffer, static_cast<DWORD>(sizeof(buffer) / sizeof(buffer[0])));
-    if (!count || count >= sizeof(buffer) / sizeof(buffer[0])) throw std::runtime_error("core_module_identity_unavailable");
-    int size = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, buffer, static_cast<int>(count), nullptr, 0, nullptr, nullptr);
+    std::vector<wchar_t> buffer(32768);
+    DWORD count = GetModuleFileNameW(module, buffer.data(), static_cast<DWORD>(buffer.size()));
+    if (!count || count >= buffer.size()) throw std::runtime_error("core_module_identity_unavailable");
+    int size = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, buffer.data(), static_cast<int>(count), nullptr, 0, nullptr, nullptr);
     if (size <= 0) throw std::runtime_error("core_module_identity_unavailable");
     path.resize(static_cast<size_t>(size));
-    if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, buffer, static_cast<int>(count), path.data(), size, nullptr, nullptr) != size)
+    if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, buffer.data(), static_cast<int>(count), path.data(), size, nullptr, nullptr) != size)
         throw std::runtime_error("core_module_identity_unavailable");
 #else
     Dl_info info{};

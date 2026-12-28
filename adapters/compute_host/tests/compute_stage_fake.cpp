@@ -50,6 +50,11 @@ extern "C" MgcStatus mgc_submit(MgcSession *, const MgcSubmitDesc *desc, MgcTick
         mgc_lease_release(desc->input); mgc_lease_release(desc->output);
         *out = reinterpret_cast<MgcTicket *>(&ticket); return MGC_ACCEPTED;
     }
+    if (result_mode == 4) {
+        desc->release_context(desc->context);
+        mgc_lease_release(desc->input); mgc_lease_release(desc->output);
+        return MGC_ACCEPTED; /* violates contract by returning null ticket */
+    }
     MgcCompletion completion{}; desc->completion(desc->context, &completion); desc->release_context(desc->context);
     mgc_lease_release(desc->input); mgc_lease_release(desc->output); /* accepted references retired */
     *out = reinterpret_cast<MgcTicket *>(&ticket); return MGC_ACCEPTED;
@@ -90,6 +95,10 @@ int main() {
     CHECK(mgmem_stage_send(stage, &args).status == MGMEM_BUSY);
     saved_release_context(saved_context);
     CHECK(retains == 4 && releases == 4 && host_refs == 1 && device_refs == 1);
+    result_mode = 4;
+    auto null_ticket = mgmem_stage_send(stage, &args);
+    CHECK(null_ticket.status == MGMEM_PROVIDER_ERROR && null_ticket.origin_status == MGC_ACCEPTED && !null_ticket.ticket);
+    CHECK(retains == 5 && releases == 5 && host_refs == 1 && device_refs == 1);
     CHECK(mgmem_stage_close(&stage) == MGMEM_OK && !stage && host_refs == 0);
     std::puts("PASS rejection and completion-before-return");
 }

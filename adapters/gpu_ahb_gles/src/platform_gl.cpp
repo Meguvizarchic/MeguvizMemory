@@ -154,9 +154,9 @@ struct State {
             set(GL_UNPACK_SKIP_ROWS, skip_rows, to.skip_rows) &&
             set(GL_UNPACK_SKIP_PIXELS, skip_pixels, to.skip_pixels);
     }
-    bool restore(const mgmem_upload_platform *p, const State &upload, int32_t *detail) const noexcept {
+    bool restore(const mgmem_upload_platform *p, const State &upload, bool unpack_cleared, int32_t *detail) const noexcept {
         if (!upload.set_pixel_store(p, *this, detail)) return false;
-        if (unpack_buffer) {
+        if (unpack_cleared && unpack_buffer) {
             glBindBuffer(GL_PIXEL_UNPACK_BUFFER, static_cast<GLuint>(unpack_buffer));
             if (!gl_clean(detail) || !current(p)) return false;
         }
@@ -224,8 +224,9 @@ mgmem_status mgmem_upload_platform_write(mgmem_upload_platform *p, const mgmem_g
     if (!egl_clean(detail) || !gl_clean(detail)) return MGMEM_PROVIDER_ERROR;
     State previous{};
     if (!previous.snapshot(p, detail)) return MGMEM_PROVIDER_ERROR;
-    if (previous.alignment != 1 && previous.alignment != 2 &&
-        previous.alignment != 4 && previous.alignment != 8)
+    if (previous.texture < 0 || previous.unpack_buffer < 0 ||
+        (previous.alignment != 1 && previous.alignment != 2 &&
+         previous.alignment != 4 && previous.alignment != 8))
         return MGMEM_PROVIDER_ERROR;
     State upload{};
     // GLES unpack alignment is 1, 2, 4 or 8. Keep it only when both the
@@ -246,7 +247,9 @@ mgmem_status mgmem_upload_platform_write(mgmem_upload_platform *p, const mgmem_g
     if (!p->texture || !gl_clean(detail) || !current(p)) return MGMEM_PROVIDER_ERROR;
     glBindTexture(GL_TEXTURE_2D, p->texture);
     bool ok = gl_clean(detail) && current(p);
+    bool unpack_cleared = false;
     if (ok && previous.unpack_buffer) {
+        unpack_cleared = true;
         glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
         ok = gl_clean(detail) && current(p);
     }
@@ -265,7 +268,7 @@ mgmem_status mgmem_upload_platform_write(mgmem_upload_platform *p, const mgmem_g
     if (!current(p) || fatal_gl(*detail)) return MGMEM_PROVIDER_ERROR;
     const int32_t body_error = *detail;
     int32_t restore_error = 0;
-    const bool restored = previous.restore(p, upload, &restore_error);
+    const bool restored = previous.restore(p, upload, unpack_cleared, &restore_error);
     if (!restored) { *detail = restore_error; return MGMEM_PROVIDER_ERROR; }
     *detail = body_error;
     return ok ? MGMEM_OK : MGMEM_PROVIDER_ERROR;

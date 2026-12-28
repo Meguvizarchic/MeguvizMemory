@@ -82,7 +82,7 @@ int main(int argc, char **argv) {
     mgmem_borrow_v1 view{}; CHECK(mgmem_borrow_acquire_v1(domain, owner, 0, 64, MGMEM_WRITE, &view) == MGMEM_OK);
     std::memset(view.data, 0x5a, 64); CHECK(mgmem_borrow_release_v1(domain, view.lease) == MGMEM_OK);
     MgcLease lease{}; lease.info.header = MGC_HEADER_INIT(MgcLeaseInfo);
-    lease.info.width = 4; lease.info.height = 4; lease.info.row_stride_bytes = 32;
+    lease.info.width = 4; lease.info.height = 4; lease.info.row_stride_bytes = 16;
     lease.info.capacity_bytes = lease.info.byte_length = 64; lease.info.access = MGC_ACCESS_WRITE; lease.info.format = MGC_FORMAT_RGBA8;
     mgmem_ahb_upload_desc d{}; d.memory = domain; d.allocation = owner; d.length = 64; d.source_stride = 16;
     d.width = d.height = 4; d.write_lease = &lease; d.on_error = on_error;

@@ -83,7 +83,7 @@ try (ManagedMemoryDomain.Lease src = srcSlot.borrowRead();
     }
 }
 
-// 迁移后 2：仅在同步回调内向 ByteBuffer 接口暴露直接视图
+// 迁移后 2：仅在同步回调内向 ByteBuffer 接口暴露直接视图（withDirectBuffer 声明 throws Exception）
 try (ManagedMemoryDomain.Lease writeLease = dstSlot.borrowWrite()) {
     writeLease.withDirectBuffer(buffer -> {
         buffer.order(ByteOrder.nativeOrder());
@@ -107,7 +107,7 @@ try (ManagedMemoryDomain.Lease writeLease = dstSlot.borrowWrite()) {
 
 | 维度 | 规则 | 违约后果 |
 |---|---|---|
-| **清理线程** | `mgmem_domain_collect_v1`、`mgmem_domain_destroy_v1`、最后一个 `mgmem::domain/owned_allocation/borrow` 析构、`NativeMemoryLease.close()`、`awaitClosed(timeout > 0)` 必须在可阻塞的工作线程执行 | 在 UI/完成回调线程阻塞，或在持有 `lease` 的线程等待自身关闭造成死锁 |
+| **清理线程** | `mgmem_domain_collect_v1`、`mgmem_domain_destroy_v1`、最后一个 `mgmem::domain/owned_allocation/borrow` 析构、`NativeMemoryLease.close()`、压力适配器 `awaitClosed(timeout > 0)`（`MemoryPressureAdapter` / `ManagedPressureBackend` / `NativePressureBackend`）必须在可阻塞的工作线程执行 | 在 UI/完成回调线程阻塞，或在持有 `lease` 的线程等待自身关闭造成死锁 |
 | **Checked 隔离态** | `import_external_checked` 或托管关闭返回 `MGMEM_PROVIDER_ERROR` / `QUARANTINED` 后，不得重试该句柄，必须保留域、回调代码与上下文直至进程退出或安全处理完成 | 重复释放外部资源引发 double-free 或未定义行为 |
 | **Single Origin** | `mgmem_handle_v1` 和外部导入绑定到创建它的 `mgmem_runtime_origin_v1()`；同一进程不能把同一物理区域交给两份独立的 `libmgmem` / `mgmem.dll` 管理 | 跨运行库传递句柄返回 `MGMEM_STALE_HANDLE`；重复管理导致双重释放 |
 | **DirectBuffer 作用域** | `withDirectBuffer` 回调返回时将 `limit` 置 0；不得保存 `buffer` 或其 `slice()`/`duplicate()` 到回调外，也不得在回调内调用 `lease.close()` | 回调内 `close()` 抛 `IllegalStateException`；回调外访问释放后内存引发崩溃 |
@@ -121,9 +121,9 @@ try (ManagedMemoryDomain.Lease writeLease = dstSlot.borrowWrite()) {
 | `MGMEM_BUSY` (6) | 1. 同一 `allocation` 存在冲突借用；<br>2. `reset`/`trim`/`collect` 时仍有存活 `owner`/`lease` 或回调；<br>3. `pressure` 队列满或正在附着 | 检查是否有未归还的异步 `lease`；`collect` 前先确认所有借用释放完毕；压力提交仅对未受理的 `BUSY` 做有界退避重试 |
 | `MGMEM_STALE_HANDLE` (5) | 使用了已释放的句柄，或把句柄传给了另一份独立加载的 Memory 运行库 | 核对 APK/进程内是否打包或加载了多份 `libmgmem.so` / `mgmem.dll`；确保全进程共用同一份共享库 |
 | `MGMEM_UNSUPPORTED` (8) | 向 System 专属接口传入 Arena 域，或调用 `import_external_checked` / `import_external_arena*` 时运行库缺少对应能力位 | 检查 `mgmem_capabilities_v1()` 是否包含 `MGMEM_CAP_CHECKED_EXTERNAL_RELEASE` / `MGMEM_CAP_ARENA_EXTERNAL_IMPORT` |
-| `ManagedException` 状态 `256..260` | 达到 JNI 运行库注册配额（1,024 域 / 65,536 分配 / 65,536 租约 / 32 清理 worker / 65,536 保护记录） | 检查是否存在未关闭的 `Domain`/`Allocation`/`Lease` 或忘记 `forgetClosed()`；降低并发清理数或分批等待 |
+| `ManagedMemoryDomain.ManagedException` 状态 `256..260` | 达到 JNI 运行库注册配额（1,024 域 / 65,536 分配 / 65,536 租约 / 32 清理 worker / 65,536 保护记录） | 检查是否存在未关闭的 `Domain`/`Allocation`/`Lease` 或忘记 `forgetClosed()`；降低并发清理数或分批等待 |
 | APK 打包报错重复 `libmgmem.so` | Prefab、独立 NDK SDK 与 `jniLibs` 多处放入了核心库 | 移除重复拷贝，统一只通过 AAR Prefab（`mgmem-android::mgmem`）或单一本地 SDK 接入，确保版本同源 |
-| `shadow_feedback` 报告 `DRIFT` | 真实运行快照的 `provider_allocation_count` 或 `peak_backing_bytes` 与影子预测偏差超 10% | 重新采集真实批次边界（`{"op":"reset"}`）与释放事件，重算 `chunk` 尺寸后再决定是否保留 Arena |
+| `tools/snapshot_feedback.py` 报告 `DRIFT` | 真实运行快照的 `provider_allocation_count` 或 `peak_backing_bytes` 与影子预测偏差超 10% | 重新采集真实批次边界（`{"op":"reset"}`）与释放事件，重算 `chunk` 尺寸后再决定是否保留 Arena |
 
 ## 4. 安全回退方案
 

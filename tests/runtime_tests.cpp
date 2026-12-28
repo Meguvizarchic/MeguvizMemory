@@ -7,14 +7,23 @@
 // Part I of LICENSE. Part I controls absolutely over Part II.
 
 #include <mgmem/mgmem.h>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <initializer_list>
 #if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
 #include <windows.h>
 using Module = HMODULE;
 Module open(const char *path) { return LoadLibraryA(path); }
-void *symbol(Module m, const char *name) { return reinterpret_cast<void *>(GetProcAddress(m, name)); }
+void *symbol(Module m, const char *name) {
+    return reinterpret_cast<void *>(reinterpret_cast<uintptr_t>(GetProcAddress(m, name)));
+}
 void close(Module m) { FreeLibrary(m); }
 #else
 #include <dlfcn.h>

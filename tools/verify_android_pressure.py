@@ -100,25 +100,25 @@ def main():
     test=out/'PressureJavaChecks.java';test.write_text(TEST,encoding='utf-8')
     classes=out/'classes';classes.mkdir()
     library=sorted(JAVA.rglob('*.java'))
-    result=subprocess.run([javac,'--release','8','-d',str(classes)]+list(map(str,sources+library+[test])),capture_output=True,text=True,check=False)
-    (out/'javac.stdout').write_text(result.stdout,encoding='utf-8');(out/'javac.stderr').write_text(result.stderr,encoding='utf-8')
+    result=subprocess.run([javac,'--release','8','-d',str(classes)]+list(map(str,sources+library+[test])),capture_output=True,text=True,encoding='utf-8',errors='replace',timeout=120,check=False)
+    (out/'javac.stdout').write_text(result.stdout,encoding='utf-8',newline='\n');(out/'javac.stderr').write_text(result.stderr,encoding='utf-8',newline='\n')
     if result.returncode:raise RuntimeError('Java stub compilation failed; see local javac.stderr')
-    run=subprocess.run([java,'-cp',str(classes),'PressureJavaChecks'],capture_output=True,text=True,timeout=20,check=False)
-    (out/'tests.stdout').write_text(run.stdout,encoding='utf-8');(out/'tests.stderr').write_text(run.stderr,encoding='utf-8')
+    run=subprocess.run([java,'-cp',str(classes),'PressureJavaChecks'],capture_output=True,text=True,encoding='utf-8',errors='replace',timeout=20,check=False)
+    (out/'tests.stdout').write_text(run.stdout,encoding='utf-8',newline='\n');(out/'tests.stderr').write_text(run.stderr,encoding='utf-8',newline='\n')
     if run.returncode:raise RuntimeError('Java lifecycle checks failed; see local tests.stderr')
     native=json.loads(run.stdout.strip())
     real_compile=False
     if args.android_jar:
         target=out/'android-api-classes';target.mkdir()
         command=[javac,'--release','8','-cp',str(args.android_jar),'-d',str(target)]+list(map(str,library))
-        actual=subprocess.run(command,capture_output=True,text=True,check=False)
-        (out/'android-javac.stderr').write_text(actual.stderr,encoding='utf-8')
+        actual=subprocess.run(command,capture_output=True,text=True,encoding='utf-8',errors='replace',timeout=120,check=False)
+        (out/'android-javac.stderr').write_text(actual.stderr,encoding='utf-8',newline='\n')
         if actual.returncode:raise RuntimeError('Actual Android API compilation failed')
         real_compile=True
     sha=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
     receipt={'schema_version':1,'scope':'FRAMEWORK_STUB_LIFECYCLE_TESTS_NOT_ANDROID_RUNTIME','status':'PASS',
              'checks':native['checks'],'actual_device_operations':0,'real_android_api_compile':real_compile,
-             'sources':[{'path':p.relative_to(ROOT).as_posix(),'sha256':sha(p)} for p in library+[Path(__file__)]],
+             'sources':[{'path':p.relative_to(ROOT).as_posix(),'sha256':sha(p)} for p in library+[Path(__file__).resolve()]],
              'limitations':['Stub Debug.MemoryInfo values are synthetic, never residency measurements.',
                             'Actual callback delivery and JNI/domain close require Android device qualification.']}
     args.receipt.parent.mkdir(parents=True,exist_ok=True)

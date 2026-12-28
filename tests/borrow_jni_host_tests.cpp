@@ -321,11 +321,11 @@ int main() {
         std::atomic<bool> closed{false};
         std::thread closer([&] {REQUIRE(JNI_NAME(nativeClose)(env,nullptr,ids[0])==MGMEM_OK);closed=true;});
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        REQUIRE(!closed && owner.pins==parallel+2);
+        REQUIRE(!closed && owner.pins==static_cast<int>(parallel)+2);
         {std::lock_guard<std::mutex> lock(gate_mutex);release_write=true;block_write=false;gate_changed.notify_all();}
         for(auto &thread:writers) thread.join();
         closer.join();
-        REQUIRE(closed && owner.pins==parallel+1);
+        REQUIRE(closed && owner.pins==static_cast<int>(parallel)+1);
         mgmem_borrow_test_fail_staging_allocation();
         REQUIRE(JNI_NAME(nativeCopy)(env,nullptr,ids.back(),0,as_array(data),0,static_cast<jint>(chunk),JNI_TRUE)==MGMEM_OUT_OF_MEMORY);
         Array after_oom{std::vector<jbyte>(chunk,0)};

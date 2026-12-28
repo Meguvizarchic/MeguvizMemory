@@ -10,7 +10,7 @@
 """Focused V2 outer admission and evidence contracts; no device."""
 import hashlib
 from pathlib import Path
-import secrets
+import tempfile
 import time
 import unittest
 from unittest import mock
@@ -19,8 +19,10 @@ import controller
 
 class ControllerTests(unittest.TestCase):
     def setUp(self):
-        self.directory = controller.safe.build_root() / ('stream-controller-test-' + secrets.token_hex(10))
-        self.directory.mkdir()
+        (controller.safe.ROOT / 'build').mkdir(exist_ok=True)
+        self.temp = tempfile.TemporaryDirectory(prefix='stream-controller-test-', dir=controller.safe.build_root())
+        self.addCleanup(self.temp.cleanup)
+        self.directory = Path(self.temp.name)
         self.path = self.directory / 'item'
         self.path.write_bytes(b'abc')
         self.digest = hashlib.sha256(b'abc').hexdigest()

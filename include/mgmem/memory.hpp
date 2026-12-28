@@ -14,7 +14,6 @@
 #include <atomic>
 #include <cstddef>
 #include <exception>
-#include <memory>
 #include <new>
 #include <type_traits>
 #include <utility>
@@ -24,8 +23,13 @@
 // inline semantics, including when a callback recursively acquires a READ view.
 #if defined(_MSC_VER)
 # define MGMEM_CPP_BORROW_INLINE __forceinline
+# define MGMEM_CPP_NOINLINE __declspec(noinline)
+#elif defined(__GNUC__) || defined(__clang__)
+# define MGMEM_CPP_BORROW_INLINE inline
+# define MGMEM_CPP_NOINLINE __attribute__((noinline))
 #else
 # define MGMEM_CPP_BORROW_INLINE inline
+# define MGMEM_CPP_NOINLINE
 #endif
 
 /* Optional, header-only C++17 ownership adapter. No global allocator replacement.
@@ -49,11 +53,13 @@
  * domain::quarantined() reports this sticky state while a domain wrapper exists.
  * Use explicit release to observe the status; a destructor cannot return it.
  * Status returns are [[nodiscard]]; discard deliberately only with a (void)
- * cast. or_throw(status) is the only throwing adapter and never retries an
- * operation. domain::observe() is a read-only sequential sample: it never
- * resets, closes or quarantines the domain it observes.
+ * cast. or_throw(status) is the only throwing adapter (available when C++
+ * exceptions are enabled) and never retries an operation. domain::observe() is
+ * a read-only sequential sample: it never resets, closes or quarantines the
+ * domain it observes.
  * All fallible creation functions require an empty output and preserve it on
- * failure. std::bad_alloc while creating shared ownership maps to OUT_OF_MEMORY.
+ * failure. Allocation failure while creating shared ownership returns
+ * OUT_OF_MEMORY (including under -fno-exceptions).
  *
  * Final release/destruction may invoke synchronous provider cleanup, including
  * begin_close -> collect -> drain -> destroy for the last shared state. Arrange
@@ -75,14 +81,22 @@ inline void require_cleanup(mgmem_status status) noexcept {
 }
 
 struct domain_state {
+    static constexpr std::size_t kTailPadBytes =
+        128 - sizeof(std::atomic<uint64_t>) - sizeof(mgmem_domain *) - sizeof(std::atomic<bool>);
+
+    // Explicit 128-byte leading and trailing padding isolate the hot atomic
+    // refcount across 128-byte L2 spatial-prefetcher pairs from both preceding
+    // and following heap allocations without alignas(64) (avoiding MSVC /W4
+    // C4324 and C++17 over-aligned operator new). Keep refs and
+    // checked_quarantine in distinct words to avoid store-to-load forwarding
+    // stalls across consecutive synchronous borrows.
+    unsigned char lead_pad_[128]{};
+    std::atomic<uint64_t> refs{1};
     mgmem_domain *native = nullptr;
     std::atomic<bool> checked_quarantine{false};
-    // Explicit tail padding keeps adjacent make_shared domain states on
-    // separate 64-byte cache lines without alignas(64) (avoiding MSVC C4324
-    // and C++17 over-aligned operator new).
-    unsigned char cache_pad_[48]{};
+    unsigned char tail_pad_[kTailPadBytes]{};
 
-    domain_state() = default;
+    domain_state() noexcept = default;
     domain_state(const domain_state &) = delete;
     domain_state &operator=(const domain_state &) = delete;
 
@@ -107,6 +121,23 @@ struct domain_state {
         checked_quarantine.store(true, std::memory_order_release);
     }
 
+    MGMEM_CPP_BORROW_INLINE void add_ref() noexcept {
+        // Caller already holds a live reference; relaxed increment is sound.
+        refs.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    MGMEM_CPP_NOINLINE static void destroy_cold(domain_state *state) noexcept {
+        delete state;
+    }
+
+    MGMEM_CPP_BORROW_INLINE void release_ref() noexcept {
+        // acq_rel synchronizes every prior wrapper/quarantine update with the
+        // final destructor and stays clean under ThreadSanitizer.
+        if (refs.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+            destroy_cold(this);
+        }
+    }
+
     // A retain callback can return PROVIDER_ERROR without poisoning the core;
     // unlike a failed final release this may remain a normal retryable domain.
     // An unavailable/malformed snapshot or any pending import is uncertain.
@@ -121,9 +152,62 @@ struct domain_state {
     }
 };
 
+class domain_state_ptr {
+public:
+    constexpr domain_state_ptr() noexcept = default;
+    constexpr domain_state_ptr(std::nullptr_t) noexcept : ptr_(nullptr) {}
+    // Adopts an already-referenced pointer (refcount >= 1).
+    explicit domain_state_ptr(domain_state *raw) noexcept : ptr_(raw) {}
+
+    domain_state_ptr(const domain_state_ptr &other) noexcept : ptr_(other.ptr_) {
+        if (ptr_) ptr_->add_ref();
+    }
+    domain_state_ptr(domain_state_ptr &&other) noexcept : ptr_(other.ptr_) {
+        other.ptr_ = nullptr;
+    }
+
+    domain_state_ptr &operator=(const domain_state_ptr &other) noexcept {
+        if (this != &other) {
+            domain_state *const next = other.ptr_;
+            if (next) next->add_ref();
+            domain_state *const old = ptr_;
+            ptr_ = next;
+            if (old) old->release_ref();
+        }
+        return *this;
+    }
+
+    domain_state_ptr &operator=(domain_state_ptr &&other) noexcept {
+        if (this != &other) {
+            domain_state *const old = ptr_;
+            ptr_ = other.ptr_;
+            other.ptr_ = nullptr;
+            if (old) old->release_ref();
+        }
+        return *this;
+    }
+
+    ~domain_state_ptr() noexcept {
+        if (ptr_) ptr_->release_ref();
+    }
+
+    void reset() noexcept {
+        domain_state *const old = ptr_;
+        ptr_ = nullptr;
+        if (old) old->release_ref();
+    }
+
+    domain_state *get() const noexcept { return ptr_; }
+    domain_state *operator->() const noexcept { return ptr_; }
+    explicit operator bool() const noexcept { return ptr_ != nullptr; }
+
+private:
+    domain_state *ptr_ = nullptr;
+};
+
 template<class Output>
 MGMEM_CPP_BORROW_INLINE mgmem_status check_open_output(
-    const std::shared_ptr<domain_state> &state, const Output &out) noexcept {
+    const domain_state_ptr &state, const Output &out) noexcept {
     if (!state || out) return MGMEM_INVALID_ARGUMENT;
     if (state->quarantined()) return MGMEM_PROVIDER_ERROR;
     return MGMEM_OK;
@@ -167,12 +251,14 @@ private:
     mgmem_status value_;
 };
 
+#if defined(__cpp_exceptions) || defined(__EXCEPTIONS) || defined(_CPPUNWIND)
 // Opt-in adapter for exception-style call sites. It only converts an
 // already-returned status; it never calls, retries or closes anything, and
 // must not be used where the throw would cross noexcept code.
 inline void or_throw(mgmem_status status) {
     if (status != MGMEM_OK) throw status_error(status);
 }
+#endif
 
 // One read-only observation of a domain. The three fields are sampled
 // sequentially, not atomically; quarantined is sticky and sampled last.
@@ -228,7 +314,7 @@ public:
 
 private:
     friend class owned_allocation;
-    std::shared_ptr<detail::domain_state> state_;
+    detail::domain_state_ptr state_;
     mgmem_borrow_v1 view_{};
     uint32_t access_ = MGMEM_READ;
     bool checked_ = false;
@@ -331,7 +417,7 @@ public:
 
 private:
     friend class domain;
-    std::shared_ptr<detail::domain_state> state_;
+    detail::domain_state_ptr state_;
     mgmem_handle_v1 handle_{};
     uint64_t bytes_ = 0;
     bool checked_ = false;
@@ -345,42 +431,45 @@ private:
         static_assert(std::is_same<result, void>::value ||
                       std::is_same<result, mgmem_status>::value,
                       "Borrow body must return void or mgmem_status");
-        if (!state_) return MGMEM_INVALID_ARGUMENT;
-        if (state_->quarantined()) return MGMEM_PROVIDER_ERROR;
+        detail::domain_state *const state = state_.get();
+        if (!state) return MGMEM_INVALID_ARGUMENT;
+        if (state->quarantined()) return MGMEM_PROVIDER_ERROR;
         mgmem_borrow_v1 view{};
-        const mgmem_status acquired = mgmem_borrow_acquire_v1(state_->native, handle_,
+        const mgmem_status acquired = mgmem_borrow_acquire_v1(state->native, handle_,
                                                               offset, length, Access, &view);
         if (acquired != MGMEM_OK) return acquired;
         // The body may move/release the owner and domain. Pin the shared domain
         // state and checked flag locally; the stack-local view avoids a second
-        // 40-byte borrow copy and releases once on both normal and unwind paths.
+        // 40-byte borrow copy and releases once on both normal and unwind paths
+        // strictly before release_ref() can destroy the domain state.
+        state->add_ref();
         struct scoped_lease {
-            std::shared_ptr<detail::domain_state> state;
+            detail::domain_state *state;
             const mgmem_handle_v1 &lease;
             bool checked;
             bool active;
             ~scoped_lease() noexcept {
-                if (!active) return;
-                const mgmem_status status = mgmem_borrow_release_v1(state->native, lease);
-                if (status == MGMEM_OK) return;
-                if (checked && status == MGMEM_PROVIDER_ERROR) {
-                    state->quarantine();
-                    return;
+                if (active) {
+                    const mgmem_status status = mgmem_borrow_release_v1(state->native, lease);
+                    if (status != MGMEM_OK) {
+                        if (checked && status == MGMEM_PROVIDER_ERROR) state->quarantine();
+                        else detail::require_cleanup(status);
+                    }
                 }
-                detail::require_cleanup(status);
+                state->release_ref();
             }
         };
-        scoped_lease guard{state_, view.lease, checked_, true};
+        scoped_lease guard{state, view.lease, checked_, true};
         mgmem_status body_status = MGMEM_OK;
         if constexpr (std::is_same<result, void>::value)
             std::forward<Function>(body)(static_cast<pointer>(view.data), uint64_t{view.length});
         else
             body_status = std::forward<Function>(body)(static_cast<pointer>(view.data), uint64_t{view.length});
         guard.active = false;
-        const mgmem_status released = mgmem_borrow_release_v1(guard.state->native, view.lease);
+        const mgmem_status released = mgmem_borrow_release_v1(state->native, view.lease);
         if (released != MGMEM_OK) {
             if (guard.checked && released == MGMEM_PROVIDER_ERROR) {
-                guard.state->quarantine();
+                state->quarantine();
                 return released;
             }
             detail::require_cleanup(released);
@@ -419,20 +508,18 @@ public:
 
     [[nodiscard]] static mgmem_status create(const mgmem_domain_options_v1 &options, domain &out) noexcept {
         if (out) return MGMEM_INVALID_ARGUMENT;
-        try {
-            // Allocate C++ ownership before creating the C owner; OOM cannot orphan
-            // a successfully created native domain.
-            auto state = std::make_shared<detail::domain_state>();
-            const mgmem_status status = mgmem_domain_create_v1(&options, &state->native);
-            if (status != MGMEM_OK) return status;
-            if (!state->native) return MGMEM_PROVIDER_ERROR;
-            out.state_ = std::move(state);
-            return MGMEM_OK;
-        } catch (const std::bad_alloc &) {
-            return MGMEM_OUT_OF_MEMORY;
-        } catch (...) {
-            return MGMEM_PROVIDER_ERROR;
-        }
+        // Allocate C++ ownership before creating the C owner; OOM cannot orphan
+        // a successfully created native domain, and nothrow works with -fno-exceptions.
+        auto *const raw = new (std::nothrow) detail::domain_state();
+        if (!raw) return MGMEM_OUT_OF_MEMORY;
+        detail::domain_state_ptr state(raw);
+        mgmem_domain *native = nullptr;
+        const mgmem_status status = mgmem_domain_create_v1(&options, &native);
+        if (status != MGMEM_OK) return status;
+        if (!native) return MGMEM_PROVIDER_ERROR;
+        state->native = native;
+        out.state_ = std::move(state);
+        return MGMEM_OK;
     }
 
     // Convenience creators target C ABI 1.1+ (MGMEM_ABI_MINOR).
@@ -476,26 +563,29 @@ public:
         static_assert(std::is_same<result, void>::value ||
                       std::is_same<result, mgmem_status>::value,
                       "Borrow body must return void or mgmem_status");
-        if (!state_) return MGMEM_INVALID_ARGUMENT;
-        if (state_->quarantined()) return MGMEM_PROVIDER_ERROR;
+        detail::domain_state *const state = state_.get();
+        if (!state) return MGMEM_INVALID_ARGUMENT;
+        if (state->quarantined()) return MGMEM_PROVIDER_ERROR;
         mgmem_handle_v1 handle{};
-        const mgmem_status allocation_status = mgmem_allocate_v1(state_->native, bytes, alignment, &handle);
+        const mgmem_status allocation_status = mgmem_allocate_v1(state->native, bytes, alignment, &handle);
         if (allocation_status != MGMEM_OK) return allocation_status;
-        // One local shared_ptr pin covers both owner and WRITE lease because
+        // One local refcount pin covers both owner and WRITE lease because
         // the workspace owner is never exposed to the callback body.
+        state->add_ref();
         struct scoped_workspace {
-            std::shared_ptr<detail::domain_state> state;
+            detail::domain_state *state;
             mgmem_handle_v1 owner;
             mgmem_borrow_v1 view{};
             bool has_lease = false;
             ~scoped_workspace() noexcept {
                 if (has_lease) detail::require_cleanup(mgmem_borrow_release_v1(state->native, view.lease));
                 detail::require_cleanup(mgmem_release_v1(state->native, owner));
+                state->release_ref();
             }
         };
-        scoped_workspace workspace{state_, handle, {}, false};
+        scoped_workspace workspace{state, handle, {}, false};
         const mgmem_status borrow_status = mgmem_borrow_acquire_v1(
-            workspace.state->native, handle, 0, bytes, MGMEM_WRITE, &workspace.view);
+            state->native, handle, 0, bytes, MGMEM_WRITE, &workspace.view);
         if (borrow_status != MGMEM_OK) return borrow_status;
         workspace.has_lease = true;
         mgmem_status body_status = MGMEM_OK;
@@ -623,9 +713,10 @@ private:
             function(state_->native, args...);
     }
 
-    std::shared_ptr<detail::domain_state> state_;
+    detail::domain_state_ptr state_;
 };
 
 } // namespace mgmem
 #undef MGMEM_CPP_BORROW_INLINE
+#undef MGMEM_CPP_NOINLINE
 #endif

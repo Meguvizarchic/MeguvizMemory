@@ -153,7 +153,7 @@ def lock_records(raw):
     require(all(Path(name).name.lower() != '.env' and not Path(name).name.lower().startswith('.env.') and
                 Path(name).suffix.lower() not in SECRET_SUFFIXES for name in selected), 'dex_secret_path_rejected')
     require(all('/' in name or Path(name).suffix.lower() in {'.md', '.json', '.cmake', '.txt'} or
-                name in {'CMakeLists.txt', 'LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES', '.gitignore', '.gitattributes'}
+                name in {'CMakeLists.txt', 'LICENSE', 'LICENSE-APACHENC', 'NOTICE', 'THIRD_PARTY_NOTICES', '.gitignore', '.gitattributes'}
                 for name in selected), 'dex_root_file_out_of_scope')
     for name, (digest, size, _) in reader_prepare.FILES.items():
         require(selected['src/format/' + name] == {'bytes': size, 'sha256': digest}, 'reader_lock_mismatch')

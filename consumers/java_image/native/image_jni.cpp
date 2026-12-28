@@ -9,14 +9,73 @@
 #include <mgmem/android_borrow_jni.h>
 #include <jni.h>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <vector>
 #if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 #include <windows.h>
 #else
 #include <dlfcn.h>
+
+namespace {
+bool utf8_to_utf16(const char *input, std::vector<jchar> &out) {
+    out.clear();
+    if (!input || !*input) return false;
+    const auto limit = static_cast<std::size_t>((std::numeric_limits<jsize>::max)());
+    for (const auto *p = reinterpret_cast<const unsigned char *>(input); *p;) {
+        uint32_t code = 0;
+        const unsigned char b0 = *p++;
+        if (b0 < 0x80) {
+            code = b0;
+        } else if (b0 >= 0xC2 && b0 <= 0xDF) {
+            const unsigned char b1 = *p++;
+            if ((b1 & 0xC0) != 0x80) return false;
+            code = (static_cast<uint32_t>(b0 & 0x1F) << 6) | static_cast<uint32_t>(b1 & 0x3F);
+        } else if (b0 >= 0xE0 && b0 <= 0xEF) {
+            const unsigned char b1 = *p++;
+            if ((b1 & 0xC0) != 0x80) return false;
+            if (b0 == 0xE0 && b1 < 0xA0) return false;
+            if (b0 == 0xED && b1 >= 0xA0) return false;
+            const unsigned char b2 = *p++;
+            if ((b2 & 0xC0) != 0x80) return false;
+            code = (static_cast<uint32_t>(b0 & 0x0F) << 12) |
+                   (static_cast<uint32_t>(b1 & 0x3F) << 6) |
+                   static_cast<uint32_t>(b2 & 0x3F);
+        } else if (b0 >= 0xF0 && b0 <= 0xF4) {
+            const unsigned char b1 = *p++;
+            if ((b1 & 0xC0) != 0x80) return false;
+            if (b0 == 0xF0 && b1 < 0x90) return false;
+            if (b0 == 0xF4 && b1 >= 0x90) return false;
+            const unsigned char b2 = *p++;
+            if ((b2 & 0xC0) != 0x80) return false;
+            const unsigned char b3 = *p++;
+            if ((b3 & 0xC0) != 0x80) return false;
+            code = (static_cast<uint32_t>(b0 & 0x07) << 18) |
+                   (static_cast<uint32_t>(b1 & 0x3F) << 12) |
+                   (static_cast<uint32_t>(b2 & 0x3F) << 6) |
+                   static_cast<uint32_t>(b3 & 0x3F);
+        } else {
+            return false;
+        }
+        if (code <= 0xFFFFu) {
+            if (out.size() >= limit) return false;
+            out.push_back(static_cast<jchar>(code));
+        } else {
+            if (limit - out.size() < 2) return false;
+            const uint32_t v = code - 0x10000u;
+            out.push_back(static_cast<jchar>(0xD800u + (v >> 10)));
+            out.push_back(static_cast<jchar>(0xDC00u + (v & 0x3FFu)));
+        }
+    }
+    return !out.empty();
+}
+}
 #endif
 
 // Optional OS module identity probe only; no domain, owner or lease state.
@@ -50,6 +109,10 @@ extern "C" JNIEXPORT jobjectArray JNICALL JNI_NAME(nativeModulePaths)(JNIEnv *en
         }
         const std::wstring *paths[] = {&core, &jni};
         for (jsize i = 0; i < 2; ++i) {
+            if (paths[i]->size() > static_cast<std::size_t>((std::numeric_limits<jsize>::max)())) {
+                env->DeleteLocalRef(result);
+                return nullptr;
+            }
             jstring value = env->NewString(reinterpret_cast<const jchar *>(paths[i]->data()), static_cast<jsize>(paths[i]->size()));
             if (!value || env->ExceptionCheck()) {
                 if (value) env->DeleteLocalRef(value);
@@ -79,8 +142,13 @@ extern "C" JNIEXPORT jobjectArray JNICALL JNI_NAME(nativeModulePaths)(JNIEnv *en
             return nullptr;
         }
         const char *paths[] = {core.dli_fname, jni.dli_fname};
+        std::vector<jchar> utf16;
         for (jsize i = 0; i < 2; ++i) {
-            jstring value = env->NewStringUTF(paths[i]);
+            if (!utf8_to_utf16(paths[i], utf16)) {
+                env->DeleteLocalRef(result);
+                return nullptr;
+            }
+            jstring value = env->NewString(utf16.data(), static_cast<jsize>(utf16.size()));
             if (!value || env->ExceptionCheck()) {
                 if (value) env->DeleteLocalRef(value);
                 env->DeleteLocalRef(result);

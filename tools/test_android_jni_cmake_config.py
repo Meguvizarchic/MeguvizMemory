@@ -102,7 +102,7 @@ class AndroidJniConfig(unittest.TestCase):
             prelude += 'set(ANDROID TRUE)\nset(CMAKE_SYSTEM_NAME Linux)\nset(CMAKE_ANDROID_ARCH_ABI arm64-v8a)\n'
         (self.source / 'CMakeLists.txt').write_text(prelude + body, encoding='utf-8')
         result = subprocess.run([str(self.cmake), '-S', str(self.source), '-B', str(self.root / 'build')],
-                                capture_output=True, text=True, timeout=30, check=False)
+                                capture_output=True, text=True, encoding='utf-8', timeout=30, check=False)
         output = result.stdout + result.stderr
         self.assertEqual(result.returncode == 0, expect_success, output)
         if reason is not None:
@@ -164,7 +164,7 @@ class AndroidJniConfig(unittest.TestCase):
                        'find_package(MeguvizMemory CONFIG REQUIRED COMPONENTS android_jni)\n'
                        f'set(MeguvizMemory_DIR "{second}")\n'
                        'find_package(MeguvizMemory CONFIG REQUIRED COMPONENTS android_jni)\n', False,
-                       'Android JNI is not installed for the requested Android ABI')
+                       'Android JNI target is incompatible with this package')
 
     def test_existing_jni_target_from_another_prefix_is_rejected(self):
         first = create_sdk(self.root / 'first').as_posix()
@@ -175,7 +175,7 @@ class AndroidJniConfig(unittest.TestCase):
                        f'  IMPORTED_LOCATION_RELEASE "{other}" INTERFACE_LINK_LIBRARIES "MeguvizMemory::mgmem")\n'
                        f'set(MeguvizMemory_DIR "{first}")\n'
                        'find_package(MeguvizMemory CONFIG REQUIRED COMPONENTS android_jni)\n', False,
-                       'Android JNI is not installed for the requested Android ABI')
+                       'Android JNI target is incompatible with this package')
 
     def test_existing_core_target_with_extra_transitive_library_is_rejected(self):
         first = create_sdk(self.root / 'first').as_posix()
@@ -211,7 +211,7 @@ class AndroidJniConfig(unittest.TestCase):
                        'find_package(MeguvizMemory CONFIG REQUIRED COMPONENTS android_jni)\n'
                        f'set_target_properties(MeguvizMemory::mgmem PROPERTIES IMPORTED_LINK_INTERFACE_LIBRARIES_RELEASE "{other}")\n'
                        'find_package(MeguvizMemory CONFIG REQUIRED COMPONENTS android_jni)\n', False,
-                       'Android JNI is not installed for the requested Android ABI')
+                       'Android JNI target is incompatible with this package')
 
     def test_mapped_unlisted_core_legacy_link_is_rejected(self):
         first = create_sdk(self.root / 'first').as_posix()
@@ -223,7 +223,7 @@ class AndroidJniConfig(unittest.TestCase):
                        'set_target_properties(MeguvizMemory::mgmem PROPERTIES MAP_IMPORTED_CONFIG_DEBUG OTHER\n'
                        f'  IMPORTED_LOCATION_OTHER "{core}" IMPORTED_LINK_INTERFACE_LIBRARIES_OTHER "{other}")\n'
                        'find_package(MeguvizMemory CONFIG REQUIRED COMPONENTS android_jni)\n', False,
-                       'Android JNI is not installed for the requested Android ABI')
+                       'Android JNI target is incompatible with this package')
 
     def test_other_prefix_core_in_second_configuration_is_rejected(self):
         first = create_sdk(self.root / 'first').as_posix()
@@ -234,7 +234,7 @@ class AndroidJniConfig(unittest.TestCase):
                        'set_property(TARGET MeguvizMemory::mgmem APPEND PROPERTY IMPORTED_CONFIGURATIONS DEBUG)\n'
                        f'set_target_properties(MeguvizMemory::mgmem PROPERTIES IMPORTED_LOCATION_DEBUG "{other}")\n'
                        'find_package(MeguvizMemory CONFIG REQUIRED COMPONENTS android_jni)\n', False,
-                       'Android JNI is not installed for the requested Android ABI')
+                       'Android JNI target is incompatible with this package')
 
     def test_other_prefix_jni_in_second_configuration_is_rejected(self):
         first = create_sdk(self.root / 'first').as_posix()
@@ -245,7 +245,7 @@ class AndroidJniConfig(unittest.TestCase):
                        'set_property(TARGET MeguvizMemory::android_jni APPEND PROPERTY IMPORTED_CONFIGURATIONS DEBUG)\n'
                        f'set_target_properties(MeguvizMemory::android_jni PROPERTIES IMPORTED_LOCATION_DEBUG "{other}")\n'
                        'find_package(MeguvizMemory CONFIG REQUIRED COMPONENTS android_jni)\n', False,
-                       'Android JNI is not installed for the requested Android ABI')
+                       'Android JNI target is incompatible with this package')
 
     def test_other_prefix_default_core_location_is_rejected(self):
         first = create_sdk(self.root / 'first').as_posix()
@@ -255,7 +255,7 @@ class AndroidJniConfig(unittest.TestCase):
                        'find_package(MeguvizMemory CONFIG REQUIRED COMPONENTS android_jni)\n'
                        f'set_target_properties(MeguvizMemory::mgmem PROPERTIES IMPORTED_LOCATION "{other}")\n'
                        'find_package(MeguvizMemory CONFIG REQUIRED COMPONENTS android_jni)\n', False,
-                       'Android JNI is not installed for the requested Android ABI')
+                       'Android JNI target is incompatible with this package')
 
     def test_unlisted_direct_debug_core_location_is_rejected(self):
         first = create_sdk(self.root / 'first').as_posix()
@@ -265,7 +265,7 @@ class AndroidJniConfig(unittest.TestCase):
                        'find_package(MeguvizMemory CONFIG REQUIRED COMPONENTS android_jni)\n'
                        f'set_target_properties(MeguvizMemory::mgmem PROPERTIES IMPORTED_LOCATION_DEBUG "{other}")\n'
                        'find_package(MeguvizMemory CONFIG REQUIRED COMPONENTS android_jni)\n', False,
-                       'Android JNI is not installed for the requested Android ABI')
+                       'Android JNI target is incompatible with this package')
 
     def test_unlisted_direct_debug_jni_location_is_rejected(self):
         first = create_sdk(self.root / 'first').as_posix()
@@ -275,7 +275,7 @@ class AndroidJniConfig(unittest.TestCase):
                        'find_package(MeguvizMemory CONFIG REQUIRED COMPONENTS android_jni)\n'
                        f'set_target_properties(MeguvizMemory::android_jni PROPERTIES IMPORTED_LOCATION_DEBUG "{other}")\n'
                        'find_package(MeguvizMemory CONFIG REQUIRED COMPONENTS android_jni)\n', False,
-                       'Android JNI is not installed for the requested Android ABI')
+                       'Android JNI target is incompatible with this package')
 
     def test_core_map_to_unlisted_other_prefix_is_rejected(self):
         first = create_sdk(self.root / 'first').as_posix()
@@ -286,7 +286,7 @@ class AndroidJniConfig(unittest.TestCase):
                        'set_target_properties(MeguvizMemory::mgmem PROPERTIES MAP_IMPORTED_CONFIG_DEBUG OTHER\n'
                        f'  IMPORTED_LOCATION_OTHER "{other}")\n'
                        'find_package(MeguvizMemory CONFIG REQUIRED COMPONENTS android_jni)\n', False,
-                       'Android JNI is not installed for the requested Android ABI')
+                       'Android JNI target is incompatible with this package')
 
     def test_jni_map_to_unlisted_other_prefix_is_rejected(self):
         first = create_sdk(self.root / 'first').as_posix()
@@ -297,7 +297,7 @@ class AndroidJniConfig(unittest.TestCase):
                        'set_target_properties(MeguvizMemory::android_jni PROPERTIES MAP_IMPORTED_CONFIG_DEBUG OTHER\n'
                        f'  IMPORTED_LOCATION_OTHER "{other}")\n'
                        'find_package(MeguvizMemory CONFIG REQUIRED COMPONENTS android_jni)\n', False,
-                       'Android JNI is not installed for the requested Android ABI')
+                       'Android JNI target is incompatible with this package')
 
     def test_valid_config_mapping_to_release_is_allowed(self):
         first = create_sdk(self.root / 'first').as_posix()
@@ -323,7 +323,7 @@ class AndroidJniConfig(unittest.TestCase):
                        'set_target_properties(MeguvizMemory::mgmem PROPERTIES MAP_IMPORTED_CONFIG_DEBUG "OTHER;RELEASE"\n'
                        f'  IMPORTED_LOCATION_OTHER "{other}")\n'
                        'find_package(MeguvizMemory CONFIG REQUIRED COMPONENTS android_jni)\n', False,
-                       'Android JNI is not installed for the requested Android ABI')
+                       'Android JNI target is incompatible with this package')
 
     def test_first_mapped_location_set_but_missing_is_not_skipped(self):
         first = create_sdk(self.root / 'first').as_posix()
@@ -333,7 +333,7 @@ class AndroidJniConfig(unittest.TestCase):
                        'set_target_properties(MeguvizMemory::mgmem PROPERTIES MAP_IMPORTED_CONFIG_DEBUG "DEBUG;RELEASE"\n'
                        f'  IMPORTED_LOCATION_DEBUG "{missing}")\n'
                        'find_package(MeguvizMemory CONFIG REQUIRED COMPONENTS android_jni)\n', False,
-                       'Android JNI is not installed for the requested Android ABI')
+                       'Android JNI target is incompatible with this package')
 
     def test_first_mapped_location_set_empty_is_not_skipped(self):
         first = create_sdk(self.root / 'first').as_posix()
@@ -342,7 +342,7 @@ class AndroidJniConfig(unittest.TestCase):
                        'set_target_properties(MeguvizMemory::mgmem PROPERTIES MAP_IMPORTED_CONFIG_DEBUG "DEBUG;RELEASE"\n'
                        '  IMPORTED_LOCATION_DEBUG "")\n'
                        'find_package(MeguvizMemory CONFIG REQUIRED COMPONENTS android_jni)\n', False,
-                       'Android JNI is not installed for the requested Android ABI')
+                       'Android JNI target is incompatible with this package')
 
     def test_unselected_later_mapped_location_does_not_block(self):
         first = create_sdk(self.root / 'first').as_posix()
@@ -371,7 +371,7 @@ class AndroidJniConfig(unittest.TestCase):
                                 'INTERFACE_LINK_LIBRARIES "MeguvizMemory::mgmem;rogue"'), encoding='utf-8')
         self.configure(f'set(MeguvizMemory_DIR "{first.as_posix()}")\n'
                        'find_package(MeguvizMemory CONFIG REQUIRED COMPONENTS android_jni)\n', False,
-                       'Android JNI is not installed for the requested Android ABI')
+                       'Android JNI target is incompatible with this package')
 
     def test_first_import_jni_missing_core_interface_is_rejected(self):
         first = create_sdk(self.root / 'first')
@@ -380,7 +380,7 @@ class AndroidJniConfig(unittest.TestCase):
                                 'INTERFACE_LINK_LIBRARIES ""'), encoding='utf-8')
         self.configure(f'set(MeguvizMemory_DIR "{first.as_posix()}")\n'
                        'find_package(MeguvizMemory CONFIG REQUIRED COMPONENTS android_jni)\n', False,
-                       'Android JNI is not installed for the requested Android ABI')
+                       'Android JNI target is incompatible with this package')
 
     def test_first_import_jni_multi_config_foreign_path_is_rejected(self):
         first = create_sdk(self.root / 'first')
@@ -392,7 +392,7 @@ class AndroidJniConfig(unittest.TestCase):
         (first / 'MeguvizMemoryAndroidJniTargets.cmake').write_text(modified, encoding='utf-8')
         self.configure(f'set(MeguvizMemory_DIR "{first.as_posix()}")\n'
                        'find_package(MeguvizMemory CONFIG REQUIRED COMPONENTS android_jni)\n', False,
-                       'Android JNI is not installed for the requested Android ABI')
+                       'Android JNI target is incompatible with this package')
 
     def test_existing_jni_legacy_generic_link_is_rejected_on_first_find(self):
         first = create_sdk(self.root / 'first').as_posix()
@@ -405,7 +405,7 @@ class AndroidJniConfig(unittest.TestCase):
                        f'  IMPORTED_LINK_INTERFACE_LIBRARIES "{other}")\n'
                        f'set(MeguvizMemory_DIR "{first}")\n'
                        'find_package(MeguvizMemory CONFIG REQUIRED COMPONENTS android_jni)\n', False,
-                       'Android JNI is not installed for the requested Android ABI')
+                       'Android JNI target is incompatible with this package')
 
     def test_existing_jni_legacy_release_link_is_rejected(self):
         first = create_sdk(self.root / 'first').as_posix()
@@ -415,7 +415,7 @@ class AndroidJniConfig(unittest.TestCase):
                        'find_package(MeguvizMemory CONFIG REQUIRED COMPONENTS android_jni)\n'
                        f'set_target_properties(MeguvizMemory::android_jni PROPERTIES IMPORTED_LINK_INTERFACE_LIBRARIES_RELEASE "{other}")\n'
                        'find_package(MeguvizMemory CONFIG REQUIRED COMPONENTS android_jni)\n', False,
-                       'Android JNI is not installed for the requested Android ABI')
+                       'Android JNI target is incompatible with this package')
 
     def test_mapped_unlisted_jni_legacy_link_is_rejected(self):
         first = create_sdk(self.root / 'first').as_posix()
@@ -427,7 +427,7 @@ class AndroidJniConfig(unittest.TestCase):
                        'set_target_properties(MeguvizMemory::android_jni PROPERTIES MAP_IMPORTED_CONFIG_DEBUG OTHER\n'
                        f'  IMPORTED_LOCATION_OTHER "{jni}" IMPORTED_LINK_INTERFACE_LIBRARIES_OTHER "{other}")\n'
                        'find_package(MeguvizMemory CONFIG REQUIRED COMPONENTS android_jni)\n', False,
-                       'Android JNI is not installed for the requested Android ABI')
+                       'Android JNI target is incompatible with this package')
 
     def test_first_import_jni_legacy_link_fails_default_find(self):
         first = create_sdk(self.root / 'first')
@@ -445,6 +445,17 @@ class AndroidJniConfig(unittest.TestCase):
         directory = create_sdk(self.root / 'a').as_posix()
         self.configure(f'set(MeguvizMemory_DIR "{directory}")\nfind_package(MeguvizMemory CONFIG REQUIRED)\n'
                        'if(TARGET MeguvizMemory::android_jni)\nmessage(FATAL_ERROR "android_target_on_host")\nendif()\n',
+                       True, android=False)
+
+    def test_host_optional_android_jni_keeps_package_found_without_error_message(self):
+        directory = create_sdk(self.root / 'a').as_posix()
+        self.configure(f'set(MeguvizMemory_DIR "{directory}")\n'
+                       'find_package(MeguvizMemory CONFIG REQUIRED OPTIONAL_COMPONENTS android_jni)\n'
+                       'if(NOT MeguvizMemory_FOUND)\nmessage(FATAL_ERROR "package_not_found")\nendif()\n'
+                       'if(MeguvizMemory_android_jni_FOUND)\nmessage(FATAL_ERROR "unexpected_jni_found")\nendif()\n'
+                       'if(TARGET MeguvizMemory::android_jni)\nmessage(FATAL_ERROR "android_target_on_host")\nendif()\n'
+                       'if(DEFINED MeguvizMemory_NOT_FOUND_MESSAGE)\n'
+                       '  message(FATAL_ERROR "unexpected_not_found_message: ${MeguvizMemory_NOT_FOUND_MESSAGE}")\nendif()\n',
                        True, android=False)
 
     def test_host_cannot_require_android_jni(self):

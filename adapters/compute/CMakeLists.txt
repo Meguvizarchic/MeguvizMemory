@@ -25,7 +25,7 @@ if(MGMEM_COMPUTE_BRIDGE_BUILD_ARENA)
   set(CMAKE_REQUIRED_LIBRARIES MeguvizMemory::mgmem)
   unset(_mgmem_has_checked_arena_import CACHE)
   check_cxx_source_compiles("#include <mgmem/mgmem.h>
-int main() { return (int)mgmem_import_external_arena_checked_v1(nullptr, nullptr, nullptr) + (int)MGMEM_CAP_ARENA_EXTERNAL_IMPORT; }"
+int main() { return (int)mgmem_import_external_arena_checked_v1(nullptr, nullptr, nullptr) + (MGMEM_CAP_ARENA_EXTERNAL_IMPORT != 0); }"
     _mgmem_has_checked_arena_import)
   set(CMAKE_REQUIRED_LIBRARIES "${_mgmem_saved_required_libraries}")
   unset(_mgmem_saved_required_libraries)
@@ -63,19 +63,23 @@ if(MGMEM_COMPUTE_BRIDGE_BUILD_TESTS)
   enable_testing()
   find_package(Threads REQUIRED)
   include(CheckCXXSourceCompiles)
-  get_target_property(_mgc_include MeguvizCompute::core INTERFACE_INCLUDE_DIRECTORIES)
-  set(_mgc_saved_required_includes "${CMAKE_REQUIRED_INCLUDES}")
-  set(CMAKE_REQUIRED_INCLUDES "${_mgc_include}")
+  set(_mgc_saved_required_libraries "${CMAKE_REQUIRED_LIBRARIES}")
+  set(CMAKE_REQUIRED_LIBRARIES MeguvizCompute::core)
   unset(_mgc_has_content_lifetime CACHE)
   check_cxx_source_compiles("#include <meguviz/compute.h>
-int main() { MgcLeaseDesc d{}; d.content_context = nullptr; d.retain_content = nullptr; d.release_content = nullptr; return 0; }" _mgc_has_content_lifetime)
-  set(CMAKE_REQUIRED_INCLUDES "${_mgc_saved_required_includes}")
+int main() { MgcLeaseDesc d{}; d.content_context = nullptr; d.retain_content = nullptr; d.release_content = nullptr; return d.content_context != nullptr || d.retain_content != nullptr || d.release_content != nullptr; }" _mgc_has_content_lifetime)
+  set(CMAKE_REQUIRED_LIBRARIES "${_mgc_saved_required_libraries}")
+  unset(_mgc_saved_required_libraries)
   option(MGMEM_COMPUTE_BRIDGE_REQUIRE_CONTENT_LIFETIME_TEST "Require real SDK content-lifetime fields" OFF)
   if(MGMEM_COMPUTE_BRIDGE_REQUIRE_CONTENT_LIFETIME_TEST AND NOT _mgc_has_content_lifetime)
     message(FATAL_ERROR "The selected Compute SDK has no content-lifetime fields")
   endif()
   add_executable(mgmem_compute_read_bridge_tests tests/read_bridge_tests.cpp)
   target_compile_features(mgmem_compute_read_bridge_tests PRIVATE cxx_std_17)
+  target_compile_options(mgmem_compute_read_bridge_tests PRIVATE
+    "$<$<CXX_COMPILER_ID:MSVC>:/W4;/permissive-;/utf-8>"
+    "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
+  set_target_properties(mgmem_compute_read_bridge_tests PROPERTIES CXX_EXTENSIONS OFF)
   target_link_libraries(mgmem_compute_read_bridge_tests PRIVATE mgmem_compute_read_bridge Threads::Threads)
   if(_mgc_has_content_lifetime)
     target_compile_definitions(mgmem_compute_read_bridge_tests PRIVATE MGMEM_COMPUTE_TEST_CONTENT_LIFETIME)
@@ -85,12 +89,20 @@ int main() { MgcLeaseDesc d{}; d.content_context = nullptr; d.retain_content = n
   if(TARGET mgmem_compute_arena_read_bridge)
     add_executable(mgmem_compute_arena_read_bridge_tests tests/arena_read_bridge_tests.cpp)
     target_compile_features(mgmem_compute_arena_read_bridge_tests PRIVATE cxx_std_17)
+    target_compile_options(mgmem_compute_arena_read_bridge_tests PRIVATE
+      "$<$<CXX_COMPILER_ID:MSVC>:/W4;/permissive-;/utf-8>"
+      "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
+    set_target_properties(mgmem_compute_arena_read_bridge_tests PROPERTIES CXX_EXTENSIONS OFF)
     target_link_libraries(mgmem_compute_arena_read_bridge_tests PRIVATE mgmem_compute_arena_read_bridge Threads::Threads)
     add_test(NAME compute_arena_read_bridge COMMAND mgmem_compute_arena_read_bridge_tests)
     add_test(NAME compute_arena_read_bridge_unmap_violation COMMAND mgmem_compute_arena_read_bridge_tests --violate-unmap)
     set_tests_properties(compute_arena_read_bridge compute_arena_read_bridge_unmap_violation PROPERTIES TIMEOUT 30)
     add_executable(mgmem_compute_short_names_e2e tests/short_names_e2e.cpp)
     target_compile_features(mgmem_compute_short_names_e2e PRIVATE cxx_std_17)
+    target_compile_options(mgmem_compute_short_names_e2e PRIVATE
+      "$<$<CXX_COMPILER_ID:MSVC>:/W4;/permissive-;/utf-8>"
+      "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
+    set_target_properties(mgmem_compute_short_names_e2e PROPERTIES CXX_EXTENSIONS OFF)
     target_link_libraries(mgmem_compute_short_names_e2e PRIVATE mgmem_compute_arena_read_bridge Threads::Threads)
     add_test(NAME compute_short_names_e2e COMMAND mgmem_compute_short_names_e2e)
     set_tests_properties(compute_short_names_e2e PROPERTIES TIMEOUT 30)
@@ -99,13 +111,23 @@ int main() { MgcLeaseDesc d{}; d.content_context = nullptr; d.retain_content = n
   # deterministically before Memory admission without a violating concurrent caller.
   add_executable(mgmem_compute_fake_pre_admission tests/fake_pre_admission.cpp src/compute_read_bridge.cpp)
   target_compile_features(mgmem_compute_fake_pre_admission PRIVATE cxx_std_17)
-  target_include_directories(mgmem_compute_fake_pre_admission PRIVATE include ${_mgc_include})
+  target_compile_options(mgmem_compute_fake_pre_admission PRIVATE
+    "$<$<CXX_COMPILER_ID:MSVC>:/W4;/permissive-;/utf-8>"
+    "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
+  set_target_properties(mgmem_compute_fake_pre_admission PROPERTIES CXX_EXTENSIONS OFF)
+  target_include_directories(mgmem_compute_fake_pre_admission PRIVATE include
+    $<TARGET_PROPERTY:MeguvizCompute::core,INTERFACE_INCLUDE_DIRECTORIES>)
   target_link_libraries(mgmem_compute_fake_pre_admission PRIVATE MeguvizMemory::mgmem)
   add_test(NAME compute_read_bridge_fake_pre_admission COMMAND mgmem_compute_fake_pre_admission)
   add_executable(mgmem_compute_fake_close_race tests/fake_close_race.cpp src/compute_read_bridge.cpp)
   target_compile_features(mgmem_compute_fake_close_race PRIVATE cxx_std_17)
+  target_compile_options(mgmem_compute_fake_close_race PRIVATE
+    "$<$<CXX_COMPILER_ID:MSVC>:/W4;/permissive-;/utf-8>"
+    "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
+  set_target_properties(mgmem_compute_fake_close_race PROPERTIES CXX_EXTENSIONS OFF)
   target_compile_definitions(mgmem_compute_fake_close_race PRIVATE MGMEM_COMPUTE_BRIDGE_TESTING)
-  target_include_directories(mgmem_compute_fake_close_race PRIVATE include ${_mgc_include})
+  target_include_directories(mgmem_compute_fake_close_race PRIVATE include
+    $<TARGET_PROPERTY:MeguvizCompute::core,INTERFACE_INCLUDE_DIRECTORIES>)
   target_link_libraries(mgmem_compute_fake_close_race PRIVATE MeguvizMemory::mgmem Threads::Threads)
   add_test(NAME compute_read_bridge_fake_close_race COMMAND mgmem_compute_fake_close_race)
   set_tests_properties(compute_read_bridge compute_read_bridge_unmap_violation compute_read_bridge_fake_pre_admission compute_read_bridge_fake_close_race PROPERTIES TIMEOUT 30)

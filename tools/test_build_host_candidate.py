@@ -122,13 +122,48 @@ class HostCandidateContracts(unittest.TestCase):
                      'lib/cmake/MeguvizMemory/MeguvizMemoryConfig.cmake',
                      'lib/cmake/MeguvizMemory/MeguvizMemoryConfigVersion.cmake',
                      'lib/cmake/MeguvizMemory/MeguvizMemoryTargets.cmake',
-                     'lib/cmake/MeguvizMemory/MeguvizMemoryTargets-release.cmake']
+                     'lib/cmake/MeguvizMemory/MeguvizMemoryTargets-release.cmake',
+                     'share/MeguvizMemory/licenses/LICENSE',
+                     'share/MeguvizMemory/licenses/LICENSE-APACHENC',
+                     'share/MeguvizMemory/licenses/NOTICE']
             for name in names:
                 path = sdk / name; path.parent.mkdir(parents=True, exist_ok=True); path.write_bytes(b'x')
             subject.sdk_files_for_host(sdk, True)
+            (sdk / 'share/MeguvizMemory/licenses/LICENSE-APACHENC').unlink()
+            with self.assertRaisesRegex(ValueError, 'host_sdk_member_missing'):
+                subject.sdk_files_for_host(sdk, True)
+            (sdk / 'share/MeguvizMemory/licenses/LICENSE-APACHENC').write_bytes(b'x')
             (sdk / 'bin/unexpected.dll').write_bytes(b'x')
             with self.assertRaisesRegex(ValueError, 'host_sdk_unexpected_member'):
                 subject.sdk_files_for_host(sdk, True)
+
+    def test_installed_licenses_must_exactly_match_source_set(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp)
+            expected = {}
+            for name, payload in (('LICENSE', b'agplnc'), ('LICENSE-APACHENC', b'apachenc'), ('NOTICE', b'notice')):
+                (source / name).write_bytes(payload)
+                expected['sdk/share/MeguvizMemory/licenses/' + name] = payload
+            subject.validate_sdk_licenses(source, expected)
+            for name in ('LICENSE', 'LICENSE-APACHENC', 'NOTICE'):
+                key = 'sdk/share/MeguvizMemory/licenses/' + name
+                missing = {k: v for k, v in expected.items() if k != key}
+                tampered = {**expected, key: b'tampered'}
+                with self.subTest(missing=name), self.assertRaisesRegex(ValueError, 'host_sdk_license_mismatch'):
+                    subject.validate_sdk_licenses(source, missing)
+                with self.subTest(tampered=name), self.assertRaisesRegex(ValueError, 'host_sdk_license_mismatch'):
+                    subject.validate_sdk_licenses(source, tampered)
+        self.assertNotIn(b'has not been specified', subject.README)
+
+    def test_pressure_wrapper_guards_windows_macros(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); tests = root / 'tests'; tests.mkdir(); builds = root / 'builds'; builds.mkdir()
+            for name in ('pressure_tests.cpp', 'managed_pressure_v2.cpp'):
+                (tests / name).write_text('int main() {}\n', encoding='utf-8')
+            fixture, _ = subject.pressure_consumer_sources(root, builds)
+            wrapper = (fixture / 'v2-wrapper.cpp').read_text(encoding='utf-8')
+            self.assertIn('#ifndef NOMINMAX', wrapper)
+            self.assertIn('#ifndef WIN32_LEAN_AND_MEAN', wrapper)
 
     def test_installed_headers_must_exactly_match_source_set(self):
         with tempfile.TemporaryDirectory() as tmp:

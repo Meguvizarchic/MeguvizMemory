@@ -19,7 +19,7 @@
 namespace mgmem_dex_trace_v2 {
 constexpr uint64_t MAX_EVENTS = 64000000;
 constexpr uint64_t DEFAULT_EVENTS = 250000;
-constexpr uint64_t MAX_INPUT = 32ull * 1024 * 1024;
+constexpr uint64_t MAX_INPUT_BYTES = 32ull * 1024 * 1024;
 constexpr std::size_t HEADER_BYTES = 88;
 
 bool configure_stdout_binary() noexcept;

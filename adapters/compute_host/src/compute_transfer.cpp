@@ -37,7 +37,11 @@ extern "C" mgmem_transfer_result mgmem_compute_transfer_v1(const mgmem_transfer 
         result.ticket = nullptr;
         mgc_lease_release(args->device);
         mgc_lease_release(host);
+        result.status = mgmem_host_detail::translate_submit_status(result.origin_status);
+    } else if (!result.ticket) {
+        result.status = MGMEM_PROVIDER_ERROR;
+    } else {
+        result.status = MGMEM_OK;
     }
-    result.status = mgmem_host_detail::translate_submit_status(result.origin_status);
     return result;
 }

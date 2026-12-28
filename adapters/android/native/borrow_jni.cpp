@@ -142,13 +142,15 @@ extern "C" void mgmem_borrow_test_fail_staging_allocation() {
 }
 #endif
 
-extern "C" MGMEM_PRESSURE_API mgmem_status mgmem_android_borrow_register_v1(
+extern "C" MGMEM_ANDROID_JNI_API mgmem_status mgmem_android_borrow_register_v1(
     mgmem_domain *domain, const mgmem_domain_lifetime_v1 *lifetime,
     mgmem_handle_v1 owner, u64 offset, u64 length, uint32_t access, uint32_t flags, u64 *out) {
     if (!out) return MGMEM_INVALID_ARGUMENT;
     *out = 0;
-    if (!domain || !lifetime || lifetime->struct_size < sizeof(*lifetime) ||
-        lifetime->version != 1 || !lifetime->retain || !lifetime->release ||
+    if (!domain || !lifetime || lifetime->struct_size < sizeof(*lifetime))
+        return MGMEM_INVALID_ARGUMENT;
+    const auto saved_lifetime = *lifetime;
+    if (saved_lifetime.version != 1 || !saved_lifetime.retain || !saved_lifetime.release ||
         !length || length > max_token || length > std::numeric_limits<size_t>::max() ||
         access > MGMEM_WRITE || flags != MGMEM_ANDROID_BORROW_INITIALIZED ||
         owner.runtime_origin != mgmem_runtime_origin_v1())
@@ -156,7 +158,7 @@ extern "C" MGMEM_PRESSURE_API mgmem_status mgmem_android_borrow_register_v1(
     try {
         auto entry = std::make_shared<Entry>();
         entry->domain = domain;
-        entry->lifetime = *lifetime;
+        entry->lifetime = saved_lifetime;
         entry->access = access;
         u64 token;
         {
@@ -168,7 +170,7 @@ extern "C" MGMEM_PRESSURE_API mgmem_status mgmem_android_borrow_register_v1(
             r.entries.emplace(token, entry); // Reserve all publication metadata first.
         }
         try {
-            lifetime->retain(lifetime->context);
+            saved_lifetime.retain(saved_lifetime.context);
             entry->pinned = true;
         } catch (...) {
             // The retain contract was violated: whether it took a pin is unknown.
@@ -180,7 +182,7 @@ extern "C" MGMEM_PRESSURE_API mgmem_status mgmem_android_borrow_register_v1(
         const auto status = mgmem_borrow_acquire_v1(domain, owner, offset, length, access, &entry->view);
         if (status != MGMEM_OK) {
             try {
-                lifetime->release(lifetime->context);
+                saved_lifetime.release(saved_lifetime.context);
                 entry->pinned = false;
             } catch (...) {
                 std::lock_guard<std::mutex> lock(entry->mutex);
@@ -205,7 +207,7 @@ extern "C" MGMEM_PRESSURE_API mgmem_status mgmem_android_borrow_register_v1(
     }
 }
 
-extern "C" MGMEM_PRESSURE_API mgmem_status mgmem_android_borrow_cancel_v1(u64 token) {
+extern "C" MGMEM_ANDROID_JNI_API mgmem_status mgmem_android_borrow_cancel_v1(u64 token) {
     try { return token ? close_registration(token, false) : MGMEM_INVALID_ARGUMENT; }
     catch (...) { return MGMEM_PROVIDER_ERROR; }
 }

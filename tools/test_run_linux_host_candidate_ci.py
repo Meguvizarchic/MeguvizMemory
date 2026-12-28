@@ -452,24 +452,33 @@ class RunnerContracts(unittest.TestCase):
                 subject.verify_tool_identities(files, identities, report)
 
     def make_lock_and_source(self):
-        entries = [{'root': 'MeguvizMemory', 'path': 'include/mgmem/example.h',
+        entries = [{'root': 'MeguvizMemory', 'path': 'LICENSE',
+                    'bytes': 7, 'sha256': subject.digest_bytes(b'license')},
+                   {'root': 'MeguvizMemory', 'path': 'LICENSE-APACHENC',
+                    'bytes': 8, 'sha256': subject.digest_bytes(b'apachenc')},
+                   {'root': 'MeguvizMemory', 'path': 'NOTICE',
+                    'bytes': 11, 'sha256': subject.digest_bytes(b'root-notice')},
+                   {'root': 'MeguvizMemory', 'path': 'include/mgmem/example.h',
                     'bytes': 6, 'sha256': subject.digest_bytes(b'header')},
                    {'root': 'MeguvizMemory', 'path': 'third_party_notices/llvm-NOTICE.txt',
                     'bytes': 6, 'sha256': subject.digest_bytes(b'notice')}]
-        lock = {'schema_version': 1, 'scope': 'SCOPED_SOURCE_TREE_LOCK', 'file_count': 2,
+        lock = {'schema_version': 1, 'scope': 'SCOPED_SOURCE_TREE_LOCK', 'file_count': 5,
                 'files': entries, 'source_set_sha256': subject.digest_bytes(common.canonical(entries))}
         raw = common.json_bytes(lock)
-        records = {'include/mgmem/example.h': {'bytes': 6, 'sha256': subject.digest_bytes(b'header')},
+        records = {'LICENSE': {'bytes': 7, 'sha256': subject.digest_bytes(b'license')},
+                   'LICENSE-APACHENC': {'bytes': 8, 'sha256': subject.digest_bytes(b'apachenc')},
+                   'NOTICE': {'bytes': 11, 'sha256': subject.digest_bytes(b'root-notice')},
+                   'include/mgmem/example.h': {'bytes': 6, 'sha256': subject.digest_bytes(b'header')},
                    'third_party_notices/llvm-NOTICE.txt': {'bytes': 6, 'sha256': subject.digest_bytes(b'notice')}}
-        source = {'local_source_count': 2, 'local_source_records': records,
+        source = {'local_source_count': 5, 'local_source_records': records,
                   'source_lock_sha256': subject.digest_bytes(raw),
                   'local_source_set_sha256': subject.digest_bytes(common.canonical(records))}
         return raw, source
 
     def test_candidate_source_lock_matches_entire_local_record_set(self):
         raw, source = self.make_lock_and_source()
-        self.assertEqual(len(subject.validate_source_lock(raw, source)), 2)
-        changed = dict(source); changed['local_source_count'] = 3
+        self.assertEqual(len(subject.validate_source_lock(raw, source)), 5)
+        changed = dict(source); changed['local_source_count'] = 6
         with self.assertRaisesRegex(ValueError, 'candidate_source_lock_mismatch'):
             subject.validate_source_lock(raw, changed)
         changed = dict(source); changed['local_source_set_sha256'] = '0' * 64
@@ -482,7 +491,7 @@ class RunnerContracts(unittest.TestCase):
         lock['source_set_sha256'] = subject.digest_bytes(common.canonical(lock['files']))
         with self.assertRaisesRegex(ValueError, 'unexpected_external_source'):
             subject.validate_source_lock(common.json_bytes(lock), source)
-        lock = json.loads(raw); lock['files'][0]['bytes'] = 7
+        lock = json.loads(raw); lock['files'][0]['bytes'] = 99
         with self.assertRaisesRegex(ValueError, 'source_lock_digest_invalid'):
             subject.validate_source_lock(common.json_bytes(lock), source)
 
@@ -549,6 +558,9 @@ class RunnerContracts(unittest.TestCase):
                  'README.md': b'candidate', 'NOTICE-LLVM.txt': b'notice',
                  'sdk/include/mgmem/example.h': b'header', 'sdk/lib/libmgmem.so.1.2.2': core,
                  'sdk/lib/libmgmem_pressure_jni.so': jni, 'sdk/lib/libmgmem_pressure.a': pressure,
+                 'sdk/share/MeguvizMemory/licenses/LICENSE': b'license',
+                 'sdk/share/MeguvizMemory/licenses/LICENSE-APACHENC': b'apachenc',
+                 'sdk/share/MeguvizMemory/licenses/NOTICE': b'root-notice',
                  'java/managed-api.jar': jar}
         for name in ('MeguvizMemoryConfig.cmake', 'MeguvizMemoryConfigVersion.cmake',
                      'MeguvizMemoryTargets.cmake', 'MeguvizMemoryTargets-release.cmake'):
@@ -581,9 +593,19 @@ class RunnerContracts(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'candidate_header_mismatch'):
                 subject.validate_candidate(host.tar_bytes(files, links), ['ci-sentinel-unrelated'], lock, root)
             files['sdk/include/mgmem/example.h'] = b'header'
+            files['sdk/share/MeguvizMemory/licenses/LICENSE-APACHENC'] = b'tampered'
+            with self.assertRaisesRegex(ValueError, 'candidate_license_mismatch'):
+                subject.validate_candidate(host.tar_bytes(files, links), ['ci-sentinel-unrelated'], lock, root)
+            files['sdk/share/MeguvizMemory/licenses/LICENSE-APACHENC'] = b'apachenc'
+            missing = {k: v for k, v in files.items() if k != 'sdk/share/MeguvizMemory/licenses/LICENSE'}
+            with self.assertRaisesRegex(ValueError, 'candidate_member_set_mismatch'):
+                subject.validate_candidate(host.tar_bytes(missing, links), ['ci-sentinel-unrelated'], lock, root)
             files['extra.txt'] = b'private-needle'
             with self.assertRaisesRegex(ValueError, 'private_identifier'):
                 subject.validate_candidate(host.tar_bytes(files, links), ['private-needle'], lock, root)
+        self.assertEqual(subject.safe_builder_code('host_sdk_license_mismatch'), 'host_sdk_license_mismatch')
+        self.assertEqual(subject.public_failure(ValueError('candidate_license_mismatch'))['reason'],
+                         'candidate_license_mismatch')
 
     def test_direct_run_rejects_wrong_host_before_output(self):
         with patch.object(subject.sys, 'platform', 'win32'):

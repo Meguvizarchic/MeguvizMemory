@@ -256,6 +256,7 @@ if(ANDROID AND CMAKE_SYSTEM_NAME STREQUAL "Android" AND EXISTS "${_mgmem_jni_abi
     endif()
   endif()
 endif()
+unset(MeguvizMemory_NOT_FOUND_MESSAGE)
 if(ANDROID AND CMAKE_SYSTEM_NAME STREQUAL "Android" AND TARGET MeguvizMemory::android_jni
     AND NOT MeguvizMemory_android_jni_FOUND)
   # CMake cannot remove a target after inclusion. Never report this package as
@@ -263,7 +264,8 @@ if(ANDROID AND CMAKE_SYSTEM_NAME STREQUAL "Android" AND TARGET MeguvizMemory::an
   set(MeguvizMemory_FOUND FALSE)
   set(MeguvizMemory_NOT_FOUND_MESSAGE "Android JNI target is incompatible with this package")
 endif()
-if("android_jni" IN_LIST MeguvizMemory_FIND_COMPONENTS AND NOT MeguvizMemory_android_jni_FOUND)
+if("android_jni" IN_LIST MeguvizMemory_FIND_COMPONENTS AND NOT MeguvizMemory_android_jni_FOUND
+    AND MeguvizMemory_FIND_REQUIRED_android_jni AND NOT DEFINED MeguvizMemory_NOT_FOUND_MESSAGE)
   set(MeguvizMemory_NOT_FOUND_MESSAGE "Android JNI is not installed for the requested Android ABI")
 endif()
 unset(_mgmem_jni_abi_file)

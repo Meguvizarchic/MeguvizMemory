@@ -39,7 +39,8 @@ ROOT = Path(__file__).resolve().parents[1]
 ABIS = {'arm64-v8a': (2, 183), 'x86_64': (2, 62), 'armeabi-v7a': (1, 40)}
 JAVA_BASE = 'adapters/android/java/io/github/jichuo1/meguviz/memory/android/'
 JAVA_PREFIX = 'Java_io_github_jichuo1_meguviz_memory_android_'
-REQUIRED_JAVA = ('NativeMemoryLease', 'NativePressureBackend', 'ManagedMemoryDomain', 'ManagedPressureBackend', 'MemoryPressureAdapter')
+REQUIRED_JAVA = ('NativeMemoryLease', 'NativePressureBackend', 'ManagedMemoryDomain',
+                 'ManagedPressureBackend', 'MemoryPressureAdapter', 'ProcessMemoryObservation')
 README = b'''# MeguvizMemory Android engineering candidate\n\nThree independently built single-ABI AARs and native SDKs share the source\nsnapshot identified by SOURCE.json. These are engineering artifacts, not a\nformal release. The SDK and AAR for each ABI contain the same shared core.\nNo APK, DEX, signing key, raw build log, or original binary is included.\n\nStatic checks and bounded privacy scans do not prove behavior, complete build\nprovenance, or absence of all secrets. Android ART, R8 runtime, real devices,\n16 KiB loading, MTE, performance, energy and BIL integration are not qualified.\n'''
 
 
@@ -104,7 +105,8 @@ def verify_lock(root, lock_path):
         seen[name] = expected
     actual = {p.relative_to(root).as_posix() for p in scoped_files(root, LOCAL_DIRECTORIES, lock_path.resolve())}
     require(set(seen) == actual, 'source_set_mismatch')
-    required = {'CMakeLists.txt', 'src/mgmem.cpp', 'cmake/MeguvizMemoryConfig.cmake.in',
+    required = {'CMakeLists.txt', 'LICENSE', 'LICENSE-APACHENC', 'NOTICE',
+                'src/mgmem.cpp', 'cmake/MeguvizMemoryConfig.cmake.in',
                 'adapters/android/CMakeLists.txt', 'adapters/android/native/pressure.cpp',
                 'adapters/android/native/pressure_jni.cpp', 'adapters/android/native/borrow_jni.cpp',
                 'adapters/android/native/workspace_jni.cpp', 'adapters/android/consumer-rules.pro',
@@ -362,7 +364,9 @@ def static_contract(readobj, nm, ar, path, work, operations, label):
     require(relocs, 'static_relocations_missing')
     symbols = run_tool([nm, '--defined-only', '--extern-only', '--format=posix', path], work, operations, label + '-symbols')
     defined = sorted(x.strip() for x in symbols.splitlines() if x.strip() and not x.rstrip().endswith(':'))
-    require(not any('mgmem_pressure_test_' in line or 'managed_test_' in line for line in defined), 'test_static_export')
+    require(not any(prefix in line for line in defined
+            for prefix in ('mgmem_pressure_test_', 'managed_test_', 'mgmem_managed_test_', 'mgmem_borrow_test_')),
+            'test_static_export')
     return {'members': members, 'sections_sha256': sha(canonical(rows)), 'relocations_sha256': sha(canonical(relocs)),
             'symbols_sha256': sha(canonical(defined))}
 
@@ -386,15 +390,30 @@ def native_names(source):
     return names
 
 
+def required_core_exports(source):
+    text = (source / 'include/mgmem/mgmem.h').read_text(encoding='utf-8')
+    declarations = re.findall(r'(?m)^[ \t]*MGMEM_API\b[^\n]*', text)
+    names = [re.match(r'^[ \t]*MGMEM_API\s+\w+\s+(mgmem_\w+)\s*\(', line) for line in declarations]
+    require(declarations and all(names), 'host_core_declarations_unparseable')
+    result = {match.group(1) for match in names}
+    require(len(result) == len(declarations) and
+            {'mgmem_domain_create_v1', 'mgmem_import_external_checked_v1', 'mgmem_capabilities_v1'} <= result,
+            'host_core_declarations_missing')
+    return result
+
+
 def validate_jni_symbols(symbols, required):
     rows = re.findall(r'(?m)^\s*\d+:\s+[0-9a-fA-F]+\s+\d+\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)', symbols)
     require(rows, 'jni_symbol_table_unparseable')
     found = {name.split('@', 1)[0] for kind, binding, visibility, index, name in rows
              if kind == 'FUNC' and binding == 'GLOBAL' and visibility == 'DEFAULT' and index != 'UND'}
+    exported = {name.split('@', 1)[0] for kind, binding, visibility, index, name in rows
+                if kind == 'FUNC' and binding in ('GLOBAL', 'WEAK') and visibility == 'DEFAULT' and index != 'UND'}
     require(required <= found, 'jni_export_missing')
     require(not any(('test_' in name.lower() or 'testing' in name.lower()) and name.startswith(JAVA_PREFIX)
-                    for name in found), 'test_jni_export')
-    require(not any(name.startswith(('mgmem_pressure_test_', 'managed_test_')) for name in found), 'test_native_export')
+                    for name in exported), 'test_jni_export')
+    require(not any(name.startswith(('mgmem_pressure_test_', 'managed_test_', 'mgmem_managed_test_', 'mgmem_borrow_test_'))
+                    for name in exported), 'test_native_export')
     require(not any(name.startswith('mgmem_pressure_') and index == 'UND' for _, _, _, index, name in rows),
             'unresolved_pressure_symbol')
 
@@ -402,7 +421,7 @@ def validate_jni_symbols(symbols, required):
 def validate_keep_rules(rules):
     for name in (*REQUIRED_JAVA, 'ManagedMemoryDomain$Allocation', 'ManagedMemoryDomain$Lease',
                  'ManagedMemoryDomain$Pressure', 'ManagedMemoryDomain$ManagedException'):
-        if name == 'MemoryPressureAdapter': continue
+        if name in ('MemoryPressureAdapter', 'ProcessMemoryObservation'): continue
         expected = ('-keep class io.github.jichuo1.meguviz.memory.android.' + name + ' { *; }').encode()
         require(expected in rules, 'keep_rule_missing')
 
@@ -419,6 +438,7 @@ def validate_sdk_members(files, headers):
                      'lib/cmake/MeguvizMemory/MeguvizMemoryAndroidJniTargets-release.cmake',
                      'share/MeguvizMemory/licenses/llvm-NOTICE.txt',
                      'share/MeguvizMemory/licenses/LICENSE',
+                     'share/MeguvizMemory/licenses/LICENSE-APACHENC',
                      'share/MeguvizMemory/licenses/NOTICE'})
     require(set(files) == required, 'sdk_unexpected_or_missing_member')
 
@@ -602,6 +622,9 @@ def build_candidate(args, work, source, lock_bytes, records, markers):
     verify_generator_bindings(records, generator_files)
     generator_hashes = {name: file_identity(path) for name, path in generator_files.items()}
     expected_jni = native_names(source)
+    expected_core = required_core_exports(source)
+    expected_jni_all = expected_jni | {'mgmem_android_borrow_register_v1', 'mgmem_android_borrow_cancel_v1',
+                                       'mgmem_android_pressure_register_v1', 'mgmem_android_pressure_unregister_v1'}
     java_sources = sorted((source / 'adapters/android/java').rglob('*.java'))
     require(java_sources and all(not p.is_symlink() for p in java_sources), 'java_sources_invalid')
     classes = work / 'classes'; classes.mkdir()
@@ -612,7 +635,11 @@ def build_candidate(args, work, source, lock_bytes, records, markers):
     class_files = {p.relative_to(classes).as_posix(): p.read_bytes() for p in classes.rglob('*') if p.is_file()}
     base = 'io/github/jichuo1/meguviz/memory/android/'
     required_classes = {base + name + '.class' for name in REQUIRED_JAVA}
-    required_classes.update(base + 'ManagedMemoryDomain$' + name + '.class' for name in ('Allocation', 'Lease', 'Pressure', 'ManagedException'))
+    required_classes.update(base + name + '.class' for name in (
+        'NativeMemoryLease$DirectBufferAction', 'NativePressureBackend$LeaseProbe',
+        'MemoryPressureAdapter$Backend', 'ManagedMemoryDomain$Allocation',
+        'ManagedMemoryDomain$Lease', 'ManagedMemoryDomain$Lease$DirectBufferAction',
+        'ManagedMemoryDomain$Pressure', 'ManagedMemoryDomain$ManagedException'))
     require(required_classes <= class_files.keys(), 'required_class_missing')
     header_names = ['io_github_jichuo1_meguviz_memory_android_' + name + '.h'
                     for name in ('NativeMemoryLease', 'NativePressureBackend', 'ManagedMemoryDomain')]
@@ -631,8 +658,14 @@ def build_candidate(args, work, source, lock_bytes, records, markers):
     require(archive_members(classes_jar) == class_files, 'class_jar_mismatch')
     rules = (source / 'adapters/android/consumer-rules.pro').read_bytes()
     notice = (source / 'third_party_notices/llvm-NOTICE.txt').read_bytes()
+    license_bytes = (source / 'LICENSE').read_bytes()
+    apachenc_bytes = (source / 'LICENSE-APACHENC').read_bytes()
+    notice_root_bytes = (source / 'NOTICE').read_bytes()
     validate_keep_rules(rules)
     require(notice, 'llvm_notice_missing')
+    require(license_bytes, 'sdk_license_mismatch')
+    require(apachenc_bytes, 'sdk_license_apachenc_mismatch')
+    require(notice_root_bytes, 'sdk_license_notice_mismatch')
     manifest_xml = (b'<manifest xmlns:android="http://schemas.android.com/apk/res/android" '
                     b'package="io.github.jichuo1.meguviz.memory.android"><uses-sdk android:minSdkVersion="27" /></manifest>\n')
     payloads = {}
@@ -687,8 +720,10 @@ def build_candidate(args, work, source, lock_bytes, records, markers):
             if label == 'jni':
                 require(second['needed'].count('libmgmem.so') == 1, 'jni_core_dependency')
                 require(set(second['needed']) <= allowed_system | {'libmgmem.so'}, 'jni_unexpected_dependency')
-                validate_jni_symbols(symbols, expected_jni)
-            else: require(set(second['needed']) <= allowed_system, 'core_unexpected_dependency')
+                validate_jni_symbols(symbols, expected_jni_all)
+            else:
+                require(set(second['needed']) <= allowed_system, 'core_unexpected_dependency')
+                validate_jni_symbols(symbols, expected_core)
             require(file_identity(before) == ident(before_bytes) and file_identity(after) == ident(after_bytes),
                     'elf_changed_during_validation')
             sanitized[label] = after_bytes
@@ -712,14 +747,17 @@ def build_candidate(args, work, source, lock_bytes, records, markers):
             if file.is_file(): sdk_files[file.relative_to(sdk).as_posix()] = file.read_bytes()
         validate_sdk_members(sdk_files, source_headers)
         require(sdk_files.get('share/MeguvizMemory/licenses/llvm-NOTICE.txt') == notice, 'sdk_notice_mismatch')
-        require(sdk_files.get('share/MeguvizMemory/licenses/LICENSE') == (source / 'LICENSE').read_bytes(), 'sdk_license_mismatch')
-        require(sdk_files.get('share/MeguvizMemory/licenses/NOTICE') == (source / 'NOTICE').read_bytes(), 'sdk_license_notice_mismatch')
+        require(sdk_files.get('share/MeguvizMemory/licenses/LICENSE') == license_bytes, 'sdk_license_mismatch')
+        require(sdk_files.get('share/MeguvizMemory/licenses/LICENSE-APACHENC') == apachenc_bytes, 'sdk_license_apachenc_mismatch')
+        require(sdk_files.get('share/MeguvizMemory/licenses/NOTICE') == notice_root_bytes, 'sdk_license_notice_mismatch')
         sdk_files['lib/libmgmem.so'] = sanitized['core']
         sdk_files['lib/libmgmem_pressure.a'] = static_clean
         sdk_files['lib/libmgmem_pressure_jni.so'] = sanitized['jni']
         sdk_zip = zip_bytes(sdk_files)
         aar_files = {'AndroidManifest.xml': manifest_xml, 'classes.jar': classes_jar, 'proguard.txt': rules,
-                     'META-INF/NOTICE-LLVM.txt': notice, 'R.txt': b'',
+                     'META-INF/NOTICE-LLVM.txt': notice, 'META-INF/LICENSE': license_bytes,
+                     'META-INF/LICENSE-APACHENC': apachenc_bytes, 'META-INF/NOTICE': notice_root_bytes,
+                     'R.txt': b'',
                      'jni/' + abi + '/libmgmem.so': sanitized['core'],
                      'jni/' + abi + '/libmgmem_pressure_jni.so': sanitized['jni']}
         aar = zip_bytes(aar_files)
@@ -758,38 +796,39 @@ def build_candidate(args, work, source, lock_bytes, records, markers):
         unpack_sdk_for_target_check(sdk_zip, other_sdk)
         other_dir = other_sdk / 'lib/cmake/MeguvizMemory'
         rejection = 'Android JNI is not installed for the requested Android ABI'
+        incompatible = 'Android JNI target is incompatible with this package'
         run_tool([tools['cmake'], '-S', jni_target_fixture, '-B', work / ('jni-target-mixed-core-' + abi), *common,
                   '-DMeguvizMemory_DIR=' + verify_dir.as_posix(), '-DREQUIRE_JNI=ON',
                   '-DOTHER_PACKAGE_DIR=' + other_dir.as_posix()],
-                 work, operations, abi + '-jni-target-mixed-core', expected_error=rejection)
+                 work, operations, abi + '-jni-target-mixed-core', expected_error=incompatible)
         run_tool([tools['cmake'], '-S', jni_target_fixture, '-B', work / ('jni-target-mixed-jni-' + abi), *common,
                   '-DMeguvizMemory_DIR=' + verify_dir.as_posix(), '-DREQUIRE_JNI=ON',
                   '-DPREDEFINED_JNI=' + (other_sdk / 'lib/libmgmem_pressure_jni.so').as_posix()],
-                 work, operations, abi + '-jni-target-mixed-jni', expected_error=rejection)
+                 work, operations, abi + '-jni-target-mixed-jni', expected_error=incompatible)
         run_tool([tools['cmake'], '-S', jni_target_fixture, '-B', work / ('jni-target-mixed-core-config-' + abi), *common,
                   '-DMeguvizMemory_DIR=' + verify_dir.as_posix(), '-DREQUIRE_JNI=ON',
                   '-DOTHER_CORE_CONFIGURATION=' + (other_sdk / 'lib/libmgmem.so').as_posix()],
-                 work, operations, abi + '-jni-target-mixed-core-config', expected_error=rejection)
+                 work, operations, abi + '-jni-target-mixed-core-config', expected_error=incompatible)
         run_tool([tools['cmake'], '-S', jni_target_fixture, '-B', work / ('jni-target-mixed-jni-config-' + abi), *common,
                   '-DMeguvizMemory_DIR=' + verify_dir.as_posix(), '-DREQUIRE_JNI=ON',
                   '-DOTHER_JNI_CONFIGURATION=' + (other_sdk / 'lib/libmgmem_pressure_jni.so').as_posix()],
-                 work, operations, abi + '-jni-target-mixed-jni-config', expected_error=rejection)
+                 work, operations, abi + '-jni-target-mixed-jni-config', expected_error=incompatible)
         run_tool([tools['cmake'], '-S', jni_target_fixture, '-B', work / ('jni-target-mixed-core-direct-' + abi), *common,
                   '-DMeguvizMemory_DIR=' + verify_dir.as_posix(), '-DREQUIRE_JNI=ON',
                   '-DOTHER_CORE_DIRECT=' + (other_sdk / 'lib/libmgmem.so').as_posix()],
-                 work, operations, abi + '-jni-target-mixed-core-direct', expected_error=rejection)
+                 work, operations, abi + '-jni-target-mixed-core-direct', expected_error=incompatible)
         run_tool([tools['cmake'], '-S', jni_target_fixture, '-B', work / ('jni-target-mixed-jni-direct-' + abi), *common,
                   '-DMeguvizMemory_DIR=' + verify_dir.as_posix(), '-DREQUIRE_JNI=ON',
                   '-DOTHER_JNI_DIRECT=' + (other_sdk / 'lib/libmgmem_pressure_jni.so').as_posix()],
-                 work, operations, abi + '-jni-target-mixed-jni-direct', expected_error=rejection)
+                 work, operations, abi + '-jni-target-mixed-jni-direct', expected_error=incompatible)
         run_tool([tools['cmake'], '-S', jni_target_fixture, '-B', work / ('jni-target-mixed-core-map-' + abi), *common,
                   '-DMeguvizMemory_DIR=' + verify_dir.as_posix(), '-DREQUIRE_JNI=ON',
                   '-DOTHER_CORE_MAPPING=' + (other_sdk / 'lib/libmgmem.so').as_posix()],
-                 work, operations, abi + '-jni-target-mixed-core-map', expected_error=rejection)
+                 work, operations, abi + '-jni-target-mixed-core-map', expected_error=incompatible)
         run_tool([tools['cmake'], '-S', jni_target_fixture, '-B', work / ('jni-target-mixed-jni-map-' + abi), *common,
                   '-DMeguvizMemory_DIR=' + verify_dir.as_posix(), '-DREQUIRE_JNI=ON',
                   '-DOTHER_JNI_MAPPING=' + (other_sdk / 'lib/libmgmem_pressure_jni.so').as_posix()],
-                 work, operations, abi + '-jni-target-mixed-jni-map', expected_error=rejection)
+                 work, operations, abi + '-jni-target-mixed-jni-map', expected_error=incompatible)
         # A malformed export can create a target that CMake cannot subsequently
         # remove. Even a default (no component) find must therefore fail.
         tampered_sdk = work / ('jni-target-bad-export-sdk-' + abi)
@@ -804,7 +843,7 @@ def build_candidate(args, work, source, lock_bytes, records, markers):
         run_tool([tools['cmake'], '-S', jni_target_fixture, '-B', work / ('jni-target-bad-export-' + abi), *common,
                   '-DMeguvizMemory_DIR=' + (tampered_sdk / 'lib/cmake/MeguvizMemory').as_posix(), '-DREQUIRE_JNI=OFF'],
                  work, operations, abi + '-jni-target-bad-export',
-                 expected_error='Android JNI target is incompatible with this package')
+                 expected_error=incompatible)
         # A package with matching metadata but a different ELF machine is also
         # rejected at configure time. Mutate only this private test copy.
         mismatch_binary = other_sdk / 'lib/libmgmem_pressure_jni.so'
@@ -838,7 +877,8 @@ def build_candidate(args, work, source, lock_bytes, records, markers):
     source_info = {'source_lock_sha256': sha(lock_bytes), 'local_source_set_sha256': sha(canonical(records)),
                    'local_source_count': len(records), 'source_root': 'VERIFIED_PRIVATE_SNAPSHOT',
                    'local_source_records': records,
-                   'selected_build_sources': {name: records[name] for name in sorted(records) if name == 'CMakeLists.txt' or
+                   'selected_build_sources': {name: records[name] for name in sorted(records)
+                       if name in ('CMakeLists.txt', 'LICENSE', 'LICENSE-APACHENC', 'NOTICE') or
                        name.startswith(('src/', 'include/', 'cmake/', 'adapters/android/', 'third_party_notices/'))}}
     report = {'schema_version': 1, 'state': 'SCOPED_ENGINEERING_CANDIDATE_STATIC_ONLY',
               'scope': 'SOURCE_SNAPSHOT_BUILD_SANITIZATION_AND_PACKAGE_ONLY', 'profiles': results,

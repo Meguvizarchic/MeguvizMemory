@@ -512,6 +512,45 @@ void test_move_and_boundary_guards() {
     CHECK(domain.trim() == MGMEM_OK);
     mgmem_snapshot_v1 state{};
     CHECK(domain.snapshot(state) == MGMEM_OK && state.backing_bytes == 0 && state.budget_bytes == 0);
+    // Guardrail #7: callback destroying both owner and domain before throwing must
+    // still release the lease before release_ref() tears down the native domain.
+    {
+        Provider throw_provider;
+        auto throw_table = throw_provider.table();
+        mgmem::domain throw_domain;
+        CHECK(mgmem::domain::create_system(128, throw_domain, &throw_table) == MGMEM_OK);
+        mgmem::owned_allocation throw_owner;
+        CHECK(throw_domain.allocate(64, throw_owner) == MGMEM_OK);
+        struct UnwindMarker {} marker;
+        bool caught = false;
+        try {
+            (void)throw_owner.with_write([&](void *data, uint64_t bytes) {
+                CHECK(data && bytes == 64);
+                CHECK(throw_owner.release() == MGMEM_OK);
+                throw_domain = mgmem::domain{};
+                CHECK(!throw_owner && !throw_domain && throw_provider.deallocated == 0 && throw_provider.released == 0);
+                throw &marker;
+            });
+        } catch (UnwindMarker *error) {
+            caught = error == &marker;
+        }
+        CHECK(caught && throw_provider.allocated == 1 && throw_provider.deallocated == 1 && throw_provider.released == 1);
+    }
+    // Guardrail #6: domain_state_ptr self-copy, same-target copy, self-move, and reset.
+    {
+        auto *raw = new mgmem::detail::domain_state();
+        mgmem::detail::domain_state_ptr p1(raw);
+        mgmem::detail::domain_state_ptr p2(p1);
+        mgmem::detail::domain_state_ptr &alias = p1;
+        p1 = alias;
+        p1 = p2;
+        p1 = std::move(alias);
+        CHECK(p1.get() == raw && p2.get() == raw);
+        p1.reset();
+        CHECK(!p1 && p2.get() == raw);
+        p2.reset();
+        CHECK(!p2);
+    }
     CHECK(domain.begin_close() == MGMEM_OK);
     CHECK(domain.drain(std::numeric_limits<uint64_t>::max()) == MGMEM_OVERFLOW);
     CHECK(domain.collect() == MGMEM_OK && domain.drain(0) == MGMEM_OK);
@@ -537,9 +576,11 @@ static_assert(std::is_same<decltype(std::declval<const mgmem::borrow &>().data()
               "read access must be const");
 static_assert(std::is_same<decltype(std::declval<const mgmem::borrow &>().write_data()), void *>::value,
               "write access must be mutable");
-static_assert(sizeof(void *) != 8 || (sizeof(mgmem::detail::domain_state) == 64 &&
-              alignof(mgmem::detail::domain_state) == alignof(void *)),
-              "domain_state must be padded to 64 bytes without over-alignment");
+static_assert(sizeof(mgmem::detail::domain_state) == 256 &&
+              alignof(mgmem::detail::domain_state) == alignof(std::atomic<uint64_t>),
+              "domain_state must be 256 bytes without over-alignment");
+static_assert(sizeof(mgmem::domain) == sizeof(void *),
+              "domain wrapper must hold a single intrusive pointer");
 
 int main() {
     test_borrow_outlives_wrappers(MGMEM_SYSTEM);

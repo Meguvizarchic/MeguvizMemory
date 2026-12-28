@@ -316,7 +316,7 @@ int main(int argc, char **argv) {
     CHECK(mgmem_release_v1(domain, out.owner) == MGMEM_OK);
     CHECK(mgmem_domain_begin_close_v1(domain) == MGMEM_OK);
     CHECK(lease.reserved && buffer.locked);
-    for (unsigned i = 0; i < view.length; ++i) CHECK(static_cast<const unsigned char *>(view.data)[i] == i);
+    for (unsigned i = 0; i < view.length; ++i) CHECK(static_cast<const unsigned char *>(view.data)[i] == static_cast<unsigned char>(i));
     std::thread last([&] { CHECK(mgmem_borrow_release_v1(domain, view.lease) == MGMEM_OK); });
     last.join();
     CHECK(!lease.reserved && !buffer.locked && lease.returned_fd == -1 && lease.refs == 1);

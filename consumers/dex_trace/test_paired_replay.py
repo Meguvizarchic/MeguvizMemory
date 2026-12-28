@@ -179,7 +179,7 @@ class ReplayContractTests(unittest.TestCase):
                 with self.assertRaises(subject.paired.TraceIncomplete) as raised:
                     subject.run(args)
             self.assertEqual(raised.exception.report, safe)
-            self.assertEqual(json.loads((args.out_dir / 'trace-incomplete.json').read_text()), safe)
+            self.assertEqual(json.loads((args.out_dir / 'trace-incomplete.json').read_text(encoding='utf-8')), safe)
             self.assertFalse((args.out_dir / 'replay-receipt.json').exists())
 
     def test_trace_failure_rejects_forged_terminal_and_extra_text(self):
@@ -325,6 +325,25 @@ class ReplayContractTests(unittest.TestCase):
             self.assertEqual(target.read_bytes(), b'first\n')
             with self.assertRaises(OSError): subject.publish_receipt(target, b'second\n')
             self.assertEqual(target.read_bytes(), b'first\n')
+
+    def test_main_catches_archive_errors_and_streams_controlled_path(self):
+        import io, tarfile, zipfile
+        for err in (zipfile.BadZipFile('corrupt zip'), tarfile.ReadError('corrupt tar')):
+            with mock.patch.object(subject.argparse.ArgumentParser, 'parse_args', return_value=mock.Mock()), \
+                 mock.patch.object(subject, 'run', side_effect=err), \
+                 mock.patch('sys.stdout', new_callable=io.StringIO) as out:
+                self.assertEqual(subject.main(), 2)
+                payload = json.loads(out.getvalue())
+                self.assertEqual(payload['state'], 'INCOMPLETE')
+                self.assertEqual(payload['reason'], type(err).__name__)
+        (subject.ROOT / 'build').mkdir(exist_ok=True)
+        build = subject.prepare_consumer.build_root()
+        with tempfile.TemporaryDirectory(dir=build) as tmp:
+            sample = Path(tmp) / 'sample.bin'
+            sample.write_bytes(b'abcde')
+            self.assertEqual(subject.controlled_path(sample, build, 5), sample)
+            with self.assertRaisesRegex(ValueError, 'source_file_invalid'):
+                subject.controlled_path(sample, build, 4)
 
 
 if __name__ == '__main__':

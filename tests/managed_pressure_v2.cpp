@@ -66,12 +66,12 @@ mgmem_domain *domain(const mgmem_provider_v1 *provider = nullptr) {
     mgmem_domain_options_v1 o{sizeof(o), MGMEM_ABI_MAJOR, MGMEM_ABI_MINOR, 0, MGMEM_ARENA, 0, 1024, 256, provider};
     mgmem_domain *d = nullptr; CHECK(mgmem_domain_create_v1(&o, &d) == MGMEM_OK); return d;
 }
-void cleanup(mgmem_domain *d) {
+[[maybe_unused]] void cleanup(mgmem_domain *d) {
     CHECK(mgmem_domain_begin_close_v1(d) == MGMEM_OK); CHECK(mgmem_domain_collect_v1(d) == MGMEM_OK);
     CHECK(mgmem_domain_drain_v1(d, 0) == MGMEM_OK); CHECK(mgmem_domain_destroy_v1(d) == MGMEM_OK);
 }
 mgmem_pressure_options_v2 options(uint32_t q = 8, uint32_t r = 8) { return {sizeof(mgmem_pressure_options_v2), 2, 512, 128, 5, q, r, 0}; }
-mgmem_pressure_snapshot_v2 snap(mgmem_pressure_controller *c) {
+[[maybe_unused]] mgmem_pressure_snapshot_v2 snap(mgmem_pressure_controller *c) {
     mgmem_pressure_snapshot_v2 s{}; CHECK(mgmem_pressure_snapshot_v2_get(c, &s, sizeof(s)) == MGMEM_OK); return s;
 }
 uint64_t submit(mgmem_pressure_controller *c, uint32_t level) {
@@ -88,7 +88,7 @@ mgmem_pressure_event_result_v2 complete(mgmem_pressure_controller *c, uint64_t t
     for (;;) { auto r = result(c, ticket); if (r.state != MGMEM_PRESSURE_EVENT_QUEUED) return r;
         CHECK(std::chrono::steady_clock::now() < deadline); std::this_thread::yield(); }
 }
-void normal_and_zero() {
+[[maybe_unused]] void normal_and_zero() {
     auto *d = domain(); CHECK(mgmem_domain_set_budget_v1(d, 0) == MGMEM_OK);
     Lifetime life; auto l = life.table(); auto o = options(8, 1); mgmem_pressure_controller *c = nullptr;
     CHECK(mgmem_pressure_create_v2(d, &l, &o, &c) == MGMEM_OK);
@@ -111,7 +111,7 @@ void normal_and_zero() {
     CHECK(mgmem_pressure_begin_close_v1(c) == MGMEM_OK && mgmem_pressure_drain_v1(c, 3000) == MGMEM_OK);
     CHECK(mgmem_pressure_destroy_v1(c) == MGMEM_OK && life.retains == life.releases); cleanup(d);
 }
-void blocked_shutdown() {
+[[maybe_unused]] void blocked_shutdown() {
     BlockedProvider provider;
     mgmem_provider_v1 table{sizeof(table), MGMEM_ABI_MAJOR, MGMEM_ABI_MINOR, 0, &provider,
         BlockedProvider::allocate, BlockedProvider::deallocate, BlockedProvider::retain, BlockedProvider::release};
@@ -135,7 +135,7 @@ void blocked_shutdown() {
     CHECK(s.events_critical_busy >= 1);
     CHECK(mgmem_pressure_destroy_v2(c) == MGMEM_OK); CHECK(life.retains == life.releases); cleanup(d);
 }
-void applied_failure() {
+[[maybe_unused]] void applied_failure() {
     auto *d = domain(); Lifetime life; auto l = life.table(); auto o = options(); mgmem_pressure_controller *c = nullptr;
     CHECK(mgmem_pressure_create_v2(d, &l, &o, &c) == MGMEM_OK);
     CHECK(mgmem_domain_begin_close_v1(d) == MGMEM_OK); // Deliberate contract violation tests error propagation.
@@ -147,7 +147,7 @@ void applied_failure() {
     CHECK(mgmem_pressure_destroy_v2(c) == MGMEM_PROVIDER_ERROR && life.releases == 0);
     // Deliberately leave the quarantined record and owner pin intact until process exit.
 }
-void concurrent_arbitration() {
+[[maybe_unused]] void concurrent_arbitration() {
     auto *d = domain(); Lifetime life; auto l = life.table(); auto o = options(8, 512); mgmem_pressure_controller *c = nullptr;
     CHECK(mgmem_pressure_create_v2(d, &l, &o, &c) == MGMEM_OK);
     constexpr size_t per_thread = 100, writers = 3;
@@ -183,7 +183,7 @@ void concurrent_arbitration() {
     CHECK(mgmem_pressure_destroy_v2(c) == MGMEM_OK && life.retains == life.releases); cleanup(d);
 }
 #if defined(MGMEM_MANAGED_PRESSURE_TESTING)
-void sequence_limits() {
+[[maybe_unused]] void sequence_limits() {
     auto *d = domain(); Lifetime life; auto l = life.table(); auto o = options(); mgmem_pressure_controller *c = nullptr;
     CHECK(mgmem_pressure_create_v2(d, &l, &o, &c) == MGMEM_OK);
     const auto max = (std::numeric_limits<uint64_t>::max)();
@@ -209,7 +209,7 @@ void sequence_limits() {
     CHECK(mgmem_pressure_destroy_v2(c) == MGMEM_OK && life.retains == life.releases); cleanup(d2);
 }
 #endif
-void abi_errors_and_edge_paths() {
+[[maybe_unused]] void abi_errors_and_edge_paths() {
     auto *d = domain(); Lifetime life; auto l = life.table(); auto o = options(); mgmem_pressure_controller *c = nullptr;
     CHECK(mgmem_pressure_create_v2(d, &l, &o, nullptr) == MGMEM_INVALID_ARGUMENT);
     CHECK(mgmem_pressure_create_v2(nullptr, &l, &o, &c) == MGMEM_INVALID_ARGUMENT && !c);
@@ -292,7 +292,7 @@ void abi_errors_and_edge_paths() {
     CHECK(mgmem_pressure_create_v2(d, &l, &o, &closed_c) == MGMEM_IS_CLOSED && !closed_c);
     CHECK(mgmem_domain_collect_v1(d) == MGMEM_OK && mgmem_domain_drain_v1(d, 0) == MGMEM_OK && mgmem_domain_destroy_v1(d) == MGMEM_OK);
 }
-void exit_snapshot_violation() {
+[[maybe_unused]] void exit_snapshot_violation() {
     auto *d = domain(); Lifetime life; auto l = life.table(); auto o = options(); mgmem_pressure_controller *c = nullptr;
     CHECK(mgmem_pressure_create_v2(d, &l, &o, &c) == MGMEM_OK);
     auto t = submit(c, MGMEM_PRESSURE_MODERATE); CHECK(complete(c, t).state == MGMEM_PRESSURE_EVENT_APPLIED);
@@ -301,7 +301,7 @@ void exit_snapshot_violation() {
     CHECK(mgmem_pressure_drain_v2(c, 3000) == MGMEM_PROVIDER_ERROR);
     CHECK(mgmem_pressure_destroy_v2(c) == MGMEM_PROVIDER_ERROR && life.releases == 0);
 }
-void worker_limit() {
+[[maybe_unused]] void worker_limit() {
     Lifetime life; auto l = life.table(); auto o = options();
     mgmem_domain *domains[MGMEM_PRESSURE_V2_MAX_WORKERS + 1]{};
     mgmem_pressure_controller *controls[MGMEM_PRESSURE_V2_MAX_WORKERS + 1]{};
@@ -319,7 +319,7 @@ void worker_limit() {
     CHECK(life.retains == life.releases); cleanup(domains[MGMEM_PRESSURE_V2_MAX_WORKERS]);
 }
 #if defined(MGMEM_MANAGED_TESTING)
-void controlled_worker_close() {
+[[maybe_unused]] void controlled_worker_close() {
     auto *d = domain(); Lifetime life; auto l = life.table(); auto o = options(); mgmem_pressure_controller *c = nullptr;
     CHECK(mgmem_pressure_create_v2(d, &l, &o, &c) == MGMEM_OK);
     mgmem_managed_test_pressure_gate_arm();
@@ -336,12 +336,33 @@ void controlled_worker_close() {
 }
 #endif
 }
-int main() { normal_and_zero(); blocked_shutdown(); concurrent_arbitration(); abi_errors_and_edge_paths();
-#if defined(MGMEM_MANAGED_PRESSURE_TESTING)
+// Deliberate quarantine cases keep their controller/domain pinned until process
+// exit; CMake runs them in separate subprocesses (MGMEM_PRESSURE_POISON_*) with
+// _Exit(0) so LSan checks all normal paths after static destructors. The host
+// candidate wrapper embeds this file without macros and rewrites the sole entry.
+int main() {
+#if defined(MGMEM_PRESSURE_POISON_APPLIED)
+    applied_failure();
+    std::printf("managed-pressure-v2 poison-applied PASS (%u checks)\n", checks);
+    std::fflush(stdout);
+    std::_Exit(0);
+#elif defined(MGMEM_PRESSURE_POISON_EXIT)
+    exit_snapshot_violation();
+    std::printf("managed-pressure-v2 poison-exit PASS (%u checks)\n", checks);
+    std::fflush(stdout);
+    std::_Exit(0);
+#else
+    normal_and_zero(); blocked_shutdown(); concurrent_arbitration(); abi_errors_and_edge_paths();
+# if defined(MGMEM_MANAGED_PRESSURE_TESTING)
     sequence_limits();
-#endif
+# endif
     worker_limit();
-#if defined(MGMEM_MANAGED_TESTING)
+# if defined(MGMEM_MANAGED_TESTING)
     controlled_worker_close();
+# endif
+# if !defined(MGMEM_PRESSURE_TEST_NORMAL_ONLY)
+    applied_failure(); exit_snapshot_violation();
+# endif
+    std::printf("managed-pressure-v2 PASS (%u checks)\n", checks);
 #endif
-    applied_failure(); exit_snapshot_violation(); std::printf("managed-pressure-v2 PASS (%u checks)\n", checks); }
+}

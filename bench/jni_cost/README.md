@@ -7,23 +7,29 @@
 Java 侧只用生产类 `ManagedMemoryDomain` / `NativeMemoryLease` 的公开 API。
 不改任何生产代码。
 
-## 环境
+## 历史环境快照（2026-11-18，Windows 宿主）
 
-- Windows 11 专业版 10.0.26300，i7-13790F（16 核），单线程测
-- Microsoft OpenJDK 17.0.20.1（HotSpot），MSVC 14.51 Release /O2
+- 以下实测表与 `run{1,2,3}.txt` 为历史 Windows 宿主快照（非当前 `HEAD` 资格证明）：
+  Windows 11 专业版 10.0.26300，i7-13790F（16 核），单线程测，
+  Microsoft OpenJDK 17.0.20.1（HotSpot），MSVC 14.51 Release
 - 手写 harness：批量计时、3 轮预热丢弃、7 轮取中位数；整进程跑 3 遍互核
 - 原始输出：`run1.txt`（首遍，点 3 因借用错误中断）、`run2.txt`、`run3.txt`
 
 ## 命令
 
-```
-cmake -S bench/jni_cost -B bench/jni_cost/build -G "Visual Studio 18 2026" -A x64
-cmake --build bench/jni_cost/build --config Release
-java -Xmx512m "-Djava.library.path=bench/jni_cost/build/Release" \
-  -cp bench/jni_cost/build/classes io.github.jichuo1.meguviz.memory.android.JniCostBench
-```
+`CMakeLists.txt` 不再硬编码 `/O2` 或 `-O2`，优化级别由构建配置控制（多配置生成器用 `--config Release`，Linux/Ninja 等单配置生成器须显式传 `-DCMAKE_BUILD_TYPE=Release`）。
 
-（本机 cmake 用 VS 18 自带：`C:\Program Files\Microsoft Visual Studio\18\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe`）
+```
+# Windows（多配置生成器）
+cmake -S bench/jni_cost -B build/jni-cost -G "Visual Studio 18 2026" -A x64
+cmake --build build/jni-cost --config Release
+java -Xmx512m "-Djava.library.path=build/jni-cost/Release" \
+  -cp build/jni-cost/classes io.github.jichuo1.meguviz.memory.android.JniCostBench
+
+# Linux/单配置生成器
+cmake -S bench/jni_cost -B build/jni-cost -DCMAKE_BUILD_TYPE=Release
+cmake --build build/jni-cost
+```
 
 ## 点 1：托管 allocate 的尺寸斜率（system 域）
 

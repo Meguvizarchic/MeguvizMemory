@@ -21,7 +21,12 @@
 #include <vector>
 
 #if defined(_WIN32)
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
 #include <windows.h>
 #else
 #include <unistd.h>
@@ -145,7 +150,7 @@ uint64_t access_nodes(const Case& c, unsigned char* base, uint64_t stride, uint6
         }
     } else {
         std::array<uint64_t, streams> positions{};
-        for (size_t s = 0; s < streams; ++s) positions[s] = permutation[s * (c.nodes / streams)];
+        for (size_t s = 0; s < streams; ++s) positions[s] = permutation[static_cast<size_t>(s * (c.nodes / streams))];
         for (uint64_t i = 0; i < count / streams; ++i) {
             // Independent dependency chains expose MLP; no fences are added to the hot loop.
             for (size_t s = 0; s < streams; ++s) {

@@ -43,24 +43,43 @@ if(MGMEM_COMPUTE_HOST_BRIDGE_BUILD_TESTS)
   find_package(Threads REQUIRED)
   add_executable(mgmem_compute_host_bridge_tests tests/compute_host_bridge_tests.cpp)
   target_compile_features(mgmem_compute_host_bridge_tests PRIVATE cxx_std_17)
+  target_compile_options(mgmem_compute_host_bridge_tests PRIVATE
+    "$<$<CXX_COMPILER_ID:MSVC>:/W4;/permissive-;/utf-8>"
+    "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
+  set_target_properties(mgmem_compute_host_bridge_tests PROPERTIES CXX_EXTENSIONS OFF)
   target_link_libraries(mgmem_compute_host_bridge_tests PRIVATE mgmem_compute_host_bridge Threads::Threads)
   add_test(NAME compute_host_bridge COMMAND mgmem_compute_host_bridge_tests)
   set_tests_properties(compute_host_bridge PROPERTIES TIMEOUT 30)
   add_executable(mgmem_compute_host_short_c tests/short_names.c)
-  target_link_libraries(mgmem_compute_host_short_c PRIVATE mgmem_compute_host_bridge)
   target_compile_features(mgmem_compute_host_short_c PRIVATE c_std_11)
+  target_compile_options(mgmem_compute_host_short_c PRIVATE
+    "$<$<C_COMPILER_ID:MSVC>:/W4;/utf-8>"
+    "$<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
+  target_link_libraries(mgmem_compute_host_short_c PRIVATE mgmem_compute_host_bridge)
   add_test(NAME compute_host_short_c COMMAND mgmem_compute_host_short_c)
   add_executable(mgmem_compute_host_short_cpp tests/short_names_cpp.cpp)
   target_compile_features(mgmem_compute_host_short_cpp PRIVATE cxx_std_17)
+  target_compile_options(mgmem_compute_host_short_cpp PRIVATE
+    "$<$<CXX_COMPILER_ID:MSVC>:/W4;/permissive-;/utf-8>"
+    "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
+  set_target_properties(mgmem_compute_host_short_cpp PROPERTIES CXX_EXTENSIONS OFF)
   target_link_libraries(mgmem_compute_host_short_cpp PRIVATE mgmem_compute_host_bridge)
   add_test(NAME compute_host_short_cpp COMMAND mgmem_compute_host_short_cpp)
   add_executable(mgmem_compute_transfer_tests tests/compute_transfer_tests.cpp)
   target_compile_features(mgmem_compute_transfer_tests PRIVATE cxx_std_17)
+  target_compile_options(mgmem_compute_transfer_tests PRIVATE
+    "$<$<CXX_COMPILER_ID:MSVC>:/W4;/permissive-;/utf-8>"
+    "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
+  set_target_properties(mgmem_compute_transfer_tests PROPERTIES CXX_EXTENSIONS OFF)
   target_link_libraries(mgmem_compute_transfer_tests PRIVATE mgmem_compute_host_bridge Threads::Threads)
   add_test(NAME compute_transfer COMMAND mgmem_compute_transfer_tests)
   set_tests_properties(compute_transfer PROPERTIES TIMEOUT 30)
   add_executable(mgmem_compute_stage_tests tests/compute_stage_tests.cpp)
   target_compile_features(mgmem_compute_stage_tests PRIVATE cxx_std_17)
+  target_compile_options(mgmem_compute_stage_tests PRIVATE
+    "$<$<CXX_COMPILER_ID:MSVC>:/W4;/permissive-;/utf-8>"
+    "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
+  set_target_properties(mgmem_compute_stage_tests PROPERTIES CXX_EXTENSIONS OFF)
   target_link_libraries(mgmem_compute_stage_tests PRIVATE mgmem_compute_host_bridge Threads::Threads)
   add_test(NAME compute_stage COMMAND mgmem_compute_stage_tests)
   set_tests_properties(compute_stage PROPERTIES TIMEOUT 45)
@@ -70,6 +89,7 @@ if(MGMEM_COMPUTE_HOST_BRIDGE_BUILD_TESTS)
   target_compile_options(mgmem_compute_stage_fake PRIVATE
     "$<$<CXX_COMPILER_ID:MSVC>:/W4;/permissive-;/utf-8>"
     "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
+  set_target_properties(mgmem_compute_stage_fake PROPERTIES CXX_EXTENSIONS OFF)
   target_include_directories(mgmem_compute_stage_fake PRIVATE include)
   target_link_libraries(mgmem_compute_stage_fake PRIVATE MeguvizMemory::mgmem MeguvizCompute::core)
   add_test(NAME compute_stage_fake COMMAND mgmem_compute_stage_fake)

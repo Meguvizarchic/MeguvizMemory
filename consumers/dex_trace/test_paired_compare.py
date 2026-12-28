@@ -274,6 +274,43 @@ class PairedContracts(unittest.TestCase):
             manifest_path.write_text(json.dumps(value), encoding='utf-8')
             with self.assertRaisesRegex(ValueError, 'paired_stage_manifest_invalid'): subject.verify_paired(bad_manifest)
 
+    def test_non_dict_windows_evidence_rejected(self):
+        (subject.ROOT / 'build').mkdir(exist_ok=True)
+        build = subject.prepare_consumer.build_root()
+        with tempfile.TemporaryDirectory(dir=build) as temp:
+            base = Path(temp)
+            archive = base / 'candidate.zip'
+            with zipfile.ZipFile(archive, 'w') as z:
+                z.writestr('sdk/include/mgmem/mgmem.h', b'// header\n')
+            sdk = base / 'sdk'; sdk.mkdir()
+            for bad_val in (None, [], 'bad'):
+                evidence = base / f'ev-{type(bad_val).__name__}.json'
+                evidence.write_text(json.dumps({
+                    'state': 'PASS_SCOPED_ENGINEERING_CANDIDATES',
+                    'source_commit': 'a' * 40,
+                    'windows': bad_val,
+                }), encoding='utf-8')
+                with self.assertRaisesRegex(ValueError, 'candidate_evidence_invalid'):
+                    subject.verify_sdk(archive, evidence, sdk)
+
+    def test_progress_retries_transient_permission_error(self):
+        (subject.ROOT / 'build').mkdir(exist_ok=True)
+        build = subject.prepare_consumer.build_root()
+        with tempfile.TemporaryDirectory(dir=build) as temp:
+            out = Path(temp)
+            calls = []
+            real_replace = subject.os.replace
+            def flaky(src, dst):
+                calls.append(1)
+                if len(calls) < 2:
+                    raise PermissionError('transient reader hold')
+                return real_replace(src, dst)
+            with mock.patch.object(subject.os, 'replace', side_effect=flaky):
+                subject.progress(out, 1, 'D-C1:normal')
+            self.assertEqual(len(calls), 2)
+            self.assertTrue((out / 'progress.json').is_file())
+            self.assertFalse((out / 'progress.pending').exists())
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -94,7 +94,7 @@ int main() {
         CHECK(mgmem_borrow_acquire_v1(memory, owner, 0, 64, MGMEM_READ, &view) == MGMEM_OK);
         CHECK(mgmem_release_v1(memory, owner) == MGMEM_OK);
         CHECK(mgmem_domain_begin_close_v1(memory) == MGMEM_OK);
-        for (uint64_t i = 0; i < view.length; ++i) CHECK(static_cast<unsigned char *>(view.data)[i] == i);
+        for (uint64_t i = 0; i < view.length; ++i) CHECK(static_cast<unsigned char *>(view.data)[i] == static_cast<unsigned char>(i));
         CHECK(mgc_lease_map(reader, &data, &bytes) == MGC_BUSY);
         std::thread last([&] { CHECK(mgmem_borrow_release_v1(memory, view.lease) == MGMEM_OK); });
         last.join();
@@ -121,7 +121,7 @@ int main() {
     mgm_frame_release(frame);
     mgc_lease_release(reader);
     mgc_resource_release(resource);
-    for (uint64_t i = 0; i < view.length; ++i) CHECK(static_cast<unsigned char *>(view.data)[i] == i);
+    for (uint64_t i = 0; i < view.length; ++i) CHECK(static_cast<unsigned char *>(view.data)[i] == static_cast<unsigned char>(i));
     CHECK(mgmem_release_v1(memory, owner) == MGMEM_OK);
     CHECK(mgmem_borrow_release_v1(memory, view.lease) == MGMEM_OK);
     CHECK(mgmem_domain_begin_close_v1(memory) == MGMEM_OK);

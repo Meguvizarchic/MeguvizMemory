@@ -118,7 +118,7 @@ int main(int argc, char **argv) {
     mgmem_borrow_v1 read{};
     CHECK(mgmem_borrow_acquire_v1(domain, handle, 0, 64, MGMEM_WRITE, &read) != MGMEM_OK);
     CHECK(mgmem_borrow_acquire_v1(domain, handle, 0, 64, MGMEM_READ, &read) == MGMEM_OK);
-    for (uint64_t i = 0; i < read.length; ++i) CHECK(static_cast<unsigned char *>(read.data)[i] == i);
+    for (uint64_t i = 0; i < read.length; ++i) CHECK(static_cast<unsigned char *>(read.data)[i] == static_cast<unsigned char>(i));
     CHECK(mgmem_release_v1(domain, handle) == MGMEM_OK);
     CHECK(mgmem_domain_begin_close_v1(domain) == MGMEM_OK);
     CHECK(mgc_lease_map(reader, &pointer, &length) == MGC_BUSY);

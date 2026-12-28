@@ -1,4 +1,9 @@
 @PACKAGE_INIT@
+if(NOT CMAKE_CXX_COMPILER_LOADED)
+  set(MeguvizMemoryComputeReadBridge_FOUND FALSE)
+  set(MeguvizMemoryComputeReadBridge_NOT_FOUND_MESSAGE "MeguvizMemoryComputeReadBridge requires a C++ compiler (enable CXX language)")
+  return()
+endif()
 include(CMakeFindDependencyMacro)
 find_dependency(MeguvizMemory CONFIG)
 find_dependency(MeguvizCompute CONFIG)
@@ -12,7 +17,9 @@ int main() { return (int)mgmem_import_external_checked_v1(nullptr, nullptr, null
 set(CMAKE_REQUIRED_LIBRARIES "${_mgmem_bridge_saved_required_libraries}")
 unset(_mgmem_bridge_saved_required_libraries)
 if(NOT _mgmem_bridge_has_checked_release)
-  message(FATAL_ERROR "MeguvizMemoryComputeReadBridge requires a Memory SDK with checked external release; ABI 1.1 alone is insufficient")
+  set(MeguvizMemoryComputeReadBridge_FOUND FALSE)
+  set(MeguvizMemoryComputeReadBridge_NOT_FOUND_MESSAGE "MeguvizMemoryComputeReadBridge requires a Memory SDK with checked external release; ABI 1.1 alone is insufficient")
+  return()
 endif()
 include("${CMAKE_CURRENT_LIST_DIR}/MeguvizMemoryComputeReadBridgeTargets.cmake")
 set(MeguvizMemoryComputeReadBridge_read_bridge_FOUND TRUE)
@@ -23,7 +30,7 @@ if("arena_read_bridge" IN_LIST MeguvizMemoryComputeReadBridge_FIND_COMPONENTS)
     set(CMAKE_REQUIRED_LIBRARIES MeguvizMemory::mgmem)
     unset(_mgmem_bridge_has_arena_release CACHE)
     check_cxx_source_compiles("#include <mgmem/mgmem.h>
-int main() { return (int)mgmem_import_external_arena_checked_v1(nullptr, nullptr, nullptr) + (int)MGMEM_CAP_ARENA_EXTERNAL_IMPORT; }"
+int main() { return (int)mgmem_import_external_arena_checked_v1(nullptr, nullptr, nullptr) + (MGMEM_CAP_ARENA_EXTERNAL_IMPORT != 0); }"
       _mgmem_bridge_has_arena_release)
     set(CMAKE_REQUIRED_LIBRARIES "${_mgmem_bridge_saved_required_libraries}")
     unset(_mgmem_bridge_saved_required_libraries)
@@ -31,7 +38,7 @@ int main() { return (int)mgmem_import_external_arena_checked_v1(nullptr, nullptr
       set(MeguvizMemoryComputeReadBridge_arena_read_bridge_FOUND TRUE)
     endif()
   endif()
-  if(NOT MeguvizMemoryComputeReadBridge_arena_read_bridge_FOUND)
+  if(NOT MeguvizMemoryComputeReadBridge_arena_read_bridge_FOUND AND MeguvizMemoryComputeReadBridge_FIND_REQUIRED_arena_read_bridge)
     set(MeguvizMemoryComputeReadBridge_NOT_FOUND_MESSAGE "Arena READ bridge requires the arena target and a Memory SDK with checked arena import")
   endif()
 endif()

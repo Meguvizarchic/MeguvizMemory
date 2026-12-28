@@ -75,6 +75,7 @@ def candidate_inputs(candidate, evidence, abi):
                    'candidate_source_identity_mismatch')
     with zipfile.ZipFile(io.BytesIO(aar)) as archive:
         expected = {'AndroidManifest.xml', 'R.txt', 'classes.jar', 'proguard.txt', 'META-INF/NOTICE-LLVM.txt',
+                    'META-INF/LICENSE', 'META-INF/LICENSE-APACHENC', 'META-INF/NOTICE',
                     'jni/' + abi + '/libmgmem.so', 'jni/' + abi + '/libmgmem_pressure_jni.so'}
         common.require(set(archive.namelist()) == expected and len(archive.namelist()) == len(expected), 'aar_closure_invalid')
         classes = read_unique(archive, 'classes.jar')

@@ -32,6 +32,7 @@ INSTRUMENT = 'io.github.jichuo1.meguviz.memory.android.NativePressureCloseInstru
 WITNESS = 'io.github.jichuo1.meguviz.memory.android.ManagedShrinkWitness'
 JAVA_PACKAGE = 'io.github.jichuo1.meguviz.memory.android.'
 NATIVE_CLASSES = ('NativeMemoryLease', 'NativePressureBackend', 'ManagedMemoryDomain')
+EXPECTED_JNI_COUNT = 39
 MAX_MEMBER = 64 * 1024 * 1024
 MAX_CANDIDATE = 256 * 1024 * 1024
 MAX_EVIDENCE = 1024 * 1024
@@ -178,7 +179,7 @@ def main():
                                   out, operations, 'jni-symbols')
         expected_exports = {common.JAVA_PREFIX + klass + '_' + method
                             for klass in NATIVE_CLASSES for method in native_expected[JAVA_PACKAGE + klass]}
-        common.require(len(expected_exports) == 37, 'jni_native_count_mismatch')
+        common.require(len(expected_exports) == EXPECTED_JNI_COUNT, 'jni_native_count_mismatch')
         common.validate_jni_symbols(symbols, expected_exports)
         compiled = out / 'classes'; compiled.mkdir()
         common.run_tool([tools['javac'], '--release', '8', '-classpath',

@@ -10,7 +10,7 @@
 
 using ImportChecked = mgmem_status (*)(mgmem_domain *, const mgmem_external_buffer_checked_v1 *, mgmem_handle_v1 *);
 
-#if defined(__GNUC__)
+#if defined(__GNUC__) && !defined(_WIN32)
 #define MGMEM_COMPUTE_BRIDGE_INTERNAL __attribute__((visibility("hidden")))
 #else
 #define MGMEM_COMPUTE_BRIDGE_INTERNAL

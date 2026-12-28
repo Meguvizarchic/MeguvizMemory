@@ -87,9 +87,10 @@ def main():
 
     operations = []
     def run(label, command):
-        result = subprocess.run([str(part) for part in command], capture_output=True, text=True, check=False)
-        (out / (label + '.stdout')).write_text(result.stdout, encoding='utf-8')
-        (out / (label + '.stderr')).write_text(result.stderr, encoding='utf-8')
+        result = subprocess.run([str(part) for part in command], capture_output=True, text=True,
+                                encoding='utf-8', errors='replace', timeout=600, check=False)
+        (out / (label + '.stdout')).write_text(result.stdout, encoding='utf-8', newline='\n')
+        (out / (label + '.stderr')).write_text(result.stderr, encoding='utf-8', newline='\n')
         operations.append({'operation': label, 'exit_code': result.returncode,
                            'stdout_sha256': sha(result.stdout.encode()), 'stderr_sha256': sha(result.stderr.encode())})
         if result.returncode:
@@ -124,7 +125,8 @@ def main():
                     ('nativeCreate', 'nativeBeginClose', 'nativeSnapshot', 'nativeCollectBusy', 'nativeFinish', 'nativeCleanupBestEffort',
                      'nativeCreateFailedRelease', 'nativeReleaseGate', 'nativeArmJavaException', 'nativeFailureQuarantined')],
         'jni': ['mgmem_android_borrow_register_v1', 'mgmem_android_borrow_cancel_v1'] +
-               [prefix + 'NativeMemoryLease_' + name for name in ('nativeClaim', 'nativeCopy', 'nativeClose')],
+               [prefix + 'NativeMemoryLease_' + name for name in
+                ('nativeClaim', 'nativeCopy', 'nativeTransfer', 'nativeClose', 'nativeDirectBuffer')],
     }
     for label, path in [('fixture', fixture), ('jni', inputs / 'libmgmem_pressure_jni.so')]:
         symbols = run('readelf-exports-' + label, [readelf, '--dyn-syms', '--wide', path])
@@ -176,7 +178,9 @@ def main():
             return found[0]
         if "Class descriptor  : 'L" + witness_name.replace('.', '/') + ";'" in dumped:
             raise RuntimeError('Shrinking witness remains in DEX')
-        for owner, members in ((lease_name, {'nativeClaim':'(J)J','nativeCopy':'(JJ[BIIZ)I','nativeClose':'(J)I'}),
+        for owner, members in ((lease_name, {'nativeClaim':'(J)J','nativeCopy':'(JJ[BIIZ)I',
+                                             'nativeTransfer':'(JJJJI)I','nativeClose':'(J)I',
+                                             'nativeDirectBuffer':'(JJJ)Ljava/nio/ByteBuffer;'}),
                                (instrument_name, {'nativeCreate':'(Z)J','nativeBeginClose':'()Z','nativeSnapshot':'()[J',
                                                   'nativeCollectBusy':'()Z','nativeFinish':'()Z','nativeCleanupBestEffort':'()V',
                                                   'nativeCreateFailedRelease':'()J','nativeReleaseGate':'(I)Z',

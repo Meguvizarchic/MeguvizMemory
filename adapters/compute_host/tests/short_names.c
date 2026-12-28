@@ -50,7 +50,11 @@ static void expect(mgmem_host_result result, int success) {
 
 int main(void) {
     mgmem_handle_v1 allocation = {3, 4, 5};
+#ifdef __cplusplus
+    MgcResourceDesc desc{};
+#else
     MgcResourceDesc desc = {0};
+#endif
     expect(mgmem_compute_host(0, allocation, 7, 0, &desc, MGC_ACCESS_READ, on_error, &context_marker), 1);
     allocation.id = 0;
     expect(mgmem_compute_host(0, allocation, 7, 0, &desc, MGC_ACCESS_READ, on_error, &context_marker), 0);

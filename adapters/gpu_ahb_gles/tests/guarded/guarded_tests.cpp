@@ -24,7 +24,7 @@ struct MgcLease {
 };
 struct mgmem_upload_platform { bool cleaned = false; };
 static int producer = 1, fake_wait_calls = 0, finish_calls = 0, probe_calls = 0, cleanup_calls = 0;
-static int dup_failure = 0, register_busy = 0;
+static int dup_failure = 0, register_busy = 0, zero_guard = 0;
 static mgmem_status cleanup_result = MGMEM_OK;
 static int callback_errors = 0;
 static void on_error(void *, mgmem_status) { ++callback_errors; }
@@ -49,7 +49,7 @@ extern "C" MgcStatus mgc_android_set_acquire_fence(MgcLease *l, int32_t fd) {
 extern "C" MgcStatus mgc_android_set_guarded_producer_fence(MgcLease *l, int32_t fd, uint64_t *generation) {
     CHECK(l->reserved && !l->registered && fd == 20);
     if (register_busy) { --register_busy; return MGC_BUSY; }
-    l->registered = true; l->guard = *generation = 73;
+    l->registered = true; l->guard = *generation = zero_guard ? 0 : 73;
     return MGC_SUCCESS;
 }
 extern "C" MgcStatus mgc_android_finish_guarded_producer(MgcLease *l, uint64_t generation, MgcStatus result) {
@@ -101,6 +101,15 @@ int main(int argc, char **argv) {
     CHECK(mgmem_ahb_queue(r.pending, &domain, &raw) == MGMEM_PROVIDER_ERROR && !lease.registered);
     dup_failure = 0; register_busy = 1;
     CHECK(mgmem_ahb_queue(r.pending, &domain, &raw) == MGMEM_BUSY && raw == MGC_BUSY && !lease.registered);
+    if (!std::strcmp(argv[1], "zero_guard")) {
+        zero_guard = 1;
+        CHECK(mgmem_ahb_queue(r.pending, &domain, &raw) == MGMEM_PROVIDER_ERROR && raw == MGC_SUCCESS);
+        CHECK(mgmem_ahb_upload_phase(r.pending) == MGMEM_UPLOAD_QUARANTINED && lease.registered && lease.reserved);
+        CHECK(mgmem_ahb_upload_wait(&r.pending, 0) == MGMEM_PROVIDER_ERROR);
+        CHECK(mgmem_ahb_upload_retry(r.pending, &raw) == MGMEM_INVALID_ARGUMENT);
+        CHECK(mgmem_ahb_upload_cancel(&r.pending, &raw) == MGMEM_BUSY);
+        std::puts("PASS zero guard identity quarantines reservation"); std::fflush(stdout); std::_Exit(0);
+    }
     CHECK(mgmem_ahb_queue(r.pending, &domain, &raw) == MGMEM_OK && lease.registered && lease.reserved);
     CHECK(mgmem_ahb_queue(r.pending, &domain, &raw) == MGMEM_BUSY);
     mgmem_borrow_v1 borrow{};

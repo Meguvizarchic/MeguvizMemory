@@ -13,6 +13,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import stat
 
 ROOT = Path(__file__).resolve().parents[2]
 FILES = {
@@ -49,6 +50,18 @@ def instrument(files):
     return transformed, sites
 
 
+def _read_locked_source(path, expected_length):
+    st = path.lstat()
+    is_reparse = bool(getattr(st, 'st_file_attributes', 0) & 0x400)
+    require(not stat.S_ISLNK(st.st_mode) and not is_reparse and
+            stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_size == expected_length,
+            'source_missing_or_link')
+    with path.open('rb') as stream:
+        data = stream.read(expected_length + 1)
+    require(len(data) == expected_length, 'source_identity_mismatch')
+    return data
+
+
 def prepare(source, out):
     source = Path(source).resolve(strict=True)
     out = Path(out).resolve()
@@ -57,9 +70,8 @@ def prepare(source, out):
     files = {}
     for name, (expected, length, _) in FILES.items():
         path = source / 'src' / 'format' / name
-        require(path.is_file() and not path.is_symlink(), 'source_missing_or_link')
-        data = path.read_bytes()
-        require(len(data) == length and hashlib.sha256(data).hexdigest() == expected, 'source_identity_mismatch')
+        data = _read_locked_source(path, length)
+        require(hashlib.sha256(data).hexdigest() == expected, 'source_identity_mismatch')
         files[name] = data
     transformed, sites = instrument(files)
     out.mkdir(parents=True, exist_ok=False)
@@ -70,8 +82,8 @@ def prepare(source, out):
             with (target / name).open('xb') as stream:
                 stream.write(files[name] if mode == 'baseline' else transformed[name])
     for name, (expected, length, _) in FILES.items():
-        current = (source / 'src' / 'format' / name).read_bytes()
-        require(len(current) == length and hashlib.sha256(current).hexdigest() == expected, 'source_changed_during_prepare')
+        current = _read_locked_source(source / 'src' / 'format' / name, length)
+        require(hashlib.sha256(current).hexdigest() == expected, 'source_changed_during_prepare')
     manifest = {'state': 'PREPARED_NOT_BUILT', 'scope': 'DEX_METADATA_READER_ONLY',
                 'sources': {name: {'sha256': sha, 'bytes': size} for name, (sha, size, _) in FILES.items()},
                 'sites': sites, 'instrumented_sha256': {name: hashlib.sha256(data).hexdigest()

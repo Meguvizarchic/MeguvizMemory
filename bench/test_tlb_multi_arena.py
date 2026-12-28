@@ -26,11 +26,12 @@ def main():
     if args.runtime_dir:
         runtime = str(args.runtime_dir.resolve(strict=True))
         key = 'PATH' if os.name == 'nt' else 'LD_LIBRARY_PATH'
-        env[key] = runtime + os.pathsep + env.get(key, '')
+        existing_val = env.get(key, '')
+        env[key] = runtime + (os.pathsep + existing_val if existing_val else '')
 
     def call(arguments, success):
         result = subprocess.run([str(exe)] + arguments, env=env, capture_output=True,
-                                text=True, timeout=30, check=False)
+                                text=True, encoding='utf-8', errors='replace', timeout=30, check=False)
         lines = result.stdout.splitlines()
         assert len(lines) == 1, ('one_json_record_required', arguments, result.returncode)
         record = json.loads(lines[0])

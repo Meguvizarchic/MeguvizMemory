@@ -17,7 +17,7 @@ add_library(mgmem_pressure_jni SHARED native/pressure_jni.cpp native/borrow_jni.
 target_compile_features(mgmem_pressure_jni PRIVATE cxx_std_17)
 target_link_libraries(mgmem_pressure_jni PUBLIC MeguvizMemory::mgmem PRIVATE MeguvizMemory::pressure Threads::Threads)
 target_compile_options(mgmem_pressure_jni PRIVATE -Wall -Wextra -Wpedantic)
-target_link_options(mgmem_pressure_jni PRIVATE "-Wl,-z,max-page-size=16384")
+target_link_options(mgmem_pressure_jni PRIVATE "-Wl,-z,max-page-size=16384" "-Wl,--exclude-libs,ALL")
 set_target_properties(mgmem_pressure_jni PROPERTIES EXPORT_NAME android_jni CXX_EXTENSIONS OFF CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 install(TARGETS mgmem_pressure_jni EXPORT MeguvizMemoryAndroidJniTargets LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR})
 install(EXPORT MeguvizMemoryAndroidJniTargets NAMESPACE MeguvizMemory::

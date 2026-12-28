@@ -54,14 +54,15 @@ int main() { int fd = -1; AHardwareBuffer *buffer = nullptr; MgcLeaseInfo info{}
 else()
   enable_testing()
   enable_language(C)
-  get_target_property(compute_headers MeguvizCompute::core INTERFACE_INCLUDE_DIRECTORIES)
   add_executable(mgmem_ahb_host_tests tests/ahb_host_tests.cpp src/ahb_read.cpp)
   target_compile_features(mgmem_ahb_host_tests PRIVATE cxx_std_17)
   target_compile_options(mgmem_ahb_host_tests PRIVATE
     "$<$<CXX_COMPILER_ID:MSVC>:/W4;/permissive-;/utf-8>"
     "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
+  set_target_properties(mgmem_ahb_host_tests PROPERTIES CXX_EXTENSIONS OFF)
   target_compile_definitions(mgmem_ahb_host_tests PRIVATE MGMEM_AHB_TESTING)
-  target_include_directories(mgmem_ahb_host_tests PRIVATE tests/fake include ${compute_headers})
+  target_include_directories(mgmem_ahb_host_tests PRIVATE tests/fake include
+    $<TARGET_PROPERTY:MeguvizCompute::core,INTERFACE_INCLUDE_DIRECTORIES>)
   target_link_libraries(mgmem_ahb_host_tests PRIVATE MeguvizMemory::mgmem)
   add_test(NAME ahb_ownership COMMAND mgmem_ahb_host_tests)
   add_test(NAME ahb_slot_reuse COMMAND mgmem_ahb_host_tests --slot)
@@ -78,10 +79,18 @@ else()
   set_tests_properties(ahb_ownership ahb_slot_reuse ahb_slot_quarantine ahb_wait_error_quarantine ahb_slot_wait_error_quarantine ahb_wait_unverified_quarantine ahb_slot_wait_unverified_quarantine ahb_write ahb_unconfirmed_unlock ahb_unconfirmed_return
     ahb_write_unconfirmed_unlock ahb_write_unconfirmed_return PROPERTIES TIMEOUT 30)
   add_executable(mgmem_ahb_short_c tests/short_names.c)
+  target_compile_features(mgmem_ahb_short_c PRIVATE c_std_11)
+  target_compile_options(mgmem_ahb_short_c PRIVATE
+    "$<$<C_COMPILER_ID:MSVC>:/W4;/utf-8>"
+    "$<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
   target_include_directories(mgmem_ahb_short_c PRIVATE include)
   target_link_libraries(mgmem_ahb_short_c PRIVATE MeguvizMemory::mgmem)
   add_executable(mgmem_ahb_short_cpp tests/short_names_cpp.cpp)
   target_compile_features(mgmem_ahb_short_cpp PRIVATE cxx_std_17)
+  target_compile_options(mgmem_ahb_short_cpp PRIVATE
+    "$<$<CXX_COMPILER_ID:MSVC>:/W4;/permissive-;/utf-8>"
+    "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
+  set_target_properties(mgmem_ahb_short_cpp PROPERTIES CXX_EXTENSIONS OFF)
   target_include_directories(mgmem_ahb_short_cpp PRIVATE include)
   target_link_libraries(mgmem_ahb_short_cpp PRIVATE MeguvizMemory::mgmem)
   add_test(NAME ahb_short_c COMMAND mgmem_ahb_short_c)
