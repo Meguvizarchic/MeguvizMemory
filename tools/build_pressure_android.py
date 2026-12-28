@@ -44,7 +44,7 @@ def main():
     parser.add_argument('--receipt',type=Path,required=True)
     parser.add_argument('--diagnostic-keystore',type=Path,default=ROOT/'build/features-signing/diagnostic.keystore')
     parser.add_argument('--build-tools',default='37.0.0')
-    parser.add_argument('--platform',default='android-37.0')
+    parser.add_argument('--platform',default='android-37.2')
     parser.add_argument('--abi',choices=('arm64-v8a','x86_64','armeabi-v7a'),default='arm64-v8a')
     args=parser.parse_args()
     out=args.out_dir.resolve()

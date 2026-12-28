@@ -109,7 +109,10 @@ def _consumer_tail(module, report, variant, case, size, file_sha256, core_path, 
         module_path = Path(bytes.fromhex(match.group(1).decode('ascii')).decode('utf-8', 'strict')).resolve(strict=True)
         core, core_sha = _core_identity(core_path, deadline)
         require(module_path == core.resolve(strict=True))
-        value = paired.unique_json(report.decode('utf-8', 'strict'))
+        try:
+            value = paired.unique_json(report.decode('utf-8', 'strict'))
+        except (ValueError, RecursionError):
+            raise ValueError('TRACE_INVALID') from None
         require(isinstance(value, dict) and all(key in value for key in paired.STABLE) and
                 type(value['schema_version']) is int and value['schema_version'] == 2 and
                 value['workload'] == 'dex_source_strategy_complete_owner_v2' and

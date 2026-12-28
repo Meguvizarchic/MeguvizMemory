@@ -57,7 +57,7 @@ def main():
     parser.add_argument("--receipt", type=Path, required=True)
     parser.add_argument("--diagnostic-keystore", type=Path, default=ROOT / "build/features-signing/diagnostic.keystore")
     parser.add_argument("--build-tools", default="37.0.0")
-    parser.add_argument("--platform", default="android-37.0")
+    parser.add_argument("--platform", default="android-37.2")
     args = parser.parse_args()
     out = args.out_dir.resolve()
     require(out.is_relative_to(ROOT / "build") and not out.exists(), "fresh_build_directory_required")

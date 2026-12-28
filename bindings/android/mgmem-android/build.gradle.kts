@@ -370,7 +370,7 @@ tasks.withType<Zip>().configureEach {
     }
 }
 
-// Inject repository LICENSE, LICENSE-APACHENC, and NOTICE into AGP 9.4.1
+// Inject repository LICENSE, LICENSE-APACHENC, and NOTICE into AGP 9.5.3
 // sourceReleaseJar and javaDocReleaseJar (no c++_static in these JARs).
 tasks.withType<Jar>().configureEach {
     if (name == "sourceReleaseJar" || name == "javaDocReleaseJar") {

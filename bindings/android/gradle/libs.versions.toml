@@ -1,7 +1,7 @@
 [versions]
-gradle = "9.8.2"
-agp = "9.4.1"
-kotlin = "2.4.21"
+gradle = "9.9.4"
+agp = "9.5.3"
+kotlin = "2.5.0"
 java = "17"
 compileSdk = "37"
 minSdk = "27"

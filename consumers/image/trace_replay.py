@@ -54,7 +54,34 @@ def file_hash(path, maximum, deadline=None):
     return digest.hexdigest()
 
 
+MAX_JSON_DEPTH = 64
+
+
+def _check_json_depth(raw, maximum=MAX_JSON_DEPTH):
+    depth = 0
+    in_string = False
+    escaped = False
+    for ch in raw:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == '\\':
+                escaped = True
+            elif ch == '"':
+                in_string = False
+        elif ch == '"':
+            in_string = True
+        elif ch in '[{':
+            depth += 1
+            if depth > maximum:
+                raise ValueError('invalid_json_depth')
+        elif ch in ']}':
+            if depth > 0:
+                depth -= 1
+
+
 def strict_json(raw):
+    _check_json_depth(raw)
     def pairs(items):
         result = {}
         for key, value in items:

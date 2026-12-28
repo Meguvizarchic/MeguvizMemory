@@ -105,7 +105,7 @@ def main():
     parser.add_argument("--sdk", type=Path, required=True)
     parser.add_argument("--jdk", type=Path)
     parser.add_argument("--build-tools", default="37.0.0")
-    parser.add_argument("--platform", default="android-37.0")
+    parser.add_argument("--platform", default="android-37.2")
     parser.add_argument("--production-jar", type=Path,
                         default=ROOT/"build/packed-reader/meguviz-memory-packed-reader-0.1.0.jar")
     parser.add_argument("--expected-production-sha256", default=PRODUCTION_SHA)

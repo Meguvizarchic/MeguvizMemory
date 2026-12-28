@@ -97,7 +97,31 @@ def traced_failure(code, stderr, expected_limit):
 EMPTY_SHA256 = hashlib.sha256(b'').hexdigest()
 
 
+def _check_json_depth(data, maximum=64):
+    depth = 0
+    in_string = False
+    escaped = False
+    for ch in data:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == '\\':
+                escaped = True
+            elif ch == '"':
+                in_string = False
+        elif ch == '"':
+            in_string = True
+        elif ch in '[{':
+            depth += 1
+            if depth > maximum:
+                raise ValueError('invalid_json_depth')
+        elif ch in ']}':
+            if depth > 0:
+                depth -= 1
+
+
 def unique_json(data):
+    _check_json_depth(data)
     def pairs(items):
         result = {}
         for key, value in items:

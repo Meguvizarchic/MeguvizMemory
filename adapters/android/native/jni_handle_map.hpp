@@ -299,10 +299,10 @@ private:
 
 public:
     explicit ShardedHandleMap(
-        size_t max_capacity,
-        u64 max_id = static_cast<u64>((std::numeric_limits<int64_t>::max)()),
-        u64 initial_id = 1) noexcept
-        : max_capacity_(max_capacity), max_id_(max_id), next_id_(initial_id) {}
+        size_t capacity_limit,
+        u64 id_limit = static_cast<u64>((std::numeric_limits<int64_t>::max)()),
+        u64 start_id = 1) noexcept
+        : max_capacity_(capacity_limit), max_id_(id_limit), next_id_(start_id) {}
 
     ShardedHandleMap(const ShardedHandleMap &) = delete;
     ShardedHandleMap &operator=(const ShardedHandleMap &) = delete;
