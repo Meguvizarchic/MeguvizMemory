@@ -77,6 +77,10 @@ inline void require_cleanup(mgmem_status status) noexcept {
 struct domain_state {
     mgmem_domain *native = nullptr;
     std::atomic<bool> checked_quarantine{false};
+    // Explicit tail padding keeps adjacent make_shared domain states on
+    // separate 64-byte cache lines without alignas(64) (avoiding MSVC C4324
+    // and C++17 over-aligned operator new).
+    unsigned char cache_pad_[48]{};
 
     domain_state() = default;
     domain_state(const domain_state &) = delete;
@@ -105,15 +109,39 @@ struct domain_state {
 
     // A retain callback can return PROVIDER_ERROR without poisoning the core;
     // unlike a failed final release this may remain a normal retryable domain.
-    // An unavailable snapshot or any pending import is uncertain. This may
-    // conservatively quarantine an unrelated in-flight import in another
-    // thread, but never mistakes an abandoned reservation for clean failure.
+    // An unavailable/malformed snapshot or any pending import is uncertain.
+    // This may conservatively quarantine an unrelated in-flight import in
+    // another thread, but never mistakes an abandoned reservation for clean failure.
     void observe_checked_import_error() noexcept {
         mgmem_import_snapshot_v1 observed{};
         if (mgmem_domain_import_snapshot_v1(native, &observed, sizeof(observed)) != MGMEM_OK ||
+            observed.struct_size < sizeof(observed) ||
+            observed.abi_major != MGMEM_ABI_MAJOR ||
             observed.poisoned != 0 || observed.pending_import_bytes != 0) quarantine();
     }
 };
+
+template<class Output>
+MGMEM_CPP_BORROW_INLINE mgmem_status check_open_output(
+    const std::shared_ptr<domain_state> &state, const Output &out) noexcept {
+    if (!state || out) return MGMEM_INVALID_ARGUMENT;
+    if (state->quarantined()) return MGMEM_PROVIDER_ERROR;
+    return MGMEM_OK;
+}
+
+inline mgmem_domain_options_v1 make_domain_options(
+    uint32_t mode, uint64_t budget, uint64_t chunk,
+    const mgmem_provider_v1 *provider) noexcept {
+    mgmem_domain_options_v1 options{};
+    options.struct_size = sizeof(options);
+    options.abi_major = MGMEM_ABI_MAJOR;
+    options.abi_minor = MGMEM_ABI_MINOR;
+    options.mode = mode;
+    options.budget_bytes = budget;
+    options.arena_chunk_bytes = chunk;
+    options.provider = provider;
+    return options;
+}
 } // namespace detail
 
 struct status_error : std::exception {
@@ -183,6 +211,8 @@ public:
     uint64_t size_bytes() const noexcept { return view_.length; }
     uint32_t access() const noexcept { return access_; }
 
+    // Non-checked PROVIDER_ERROR indicates a callback contract violation and
+    // leaves the wrapper non-empty so subsequent destruction enforces fail-stop.
     [[nodiscard]] mgmem_status release() noexcept {
         if (!state_) return MGMEM_OK;
         const mgmem_status status = mgmem_borrow_release_v1(state_->native, view_.lease);
@@ -242,8 +272,8 @@ public:
 
     [[nodiscard]] MGMEM_CPP_BORROW_INLINE mgmem_status acquire_borrow(uint64_t offset, uint64_t length, uint32_t access,
                                 mgmem::borrow &out) const noexcept {
-        if (!state_ || out) return MGMEM_INVALID_ARGUMENT;
-        if (state_->quarantined()) return MGMEM_PROVIDER_ERROR;
+        const auto precheck = detail::check_open_output(state_, out);
+        if (precheck != MGMEM_OK) return precheck;
         mgmem_borrow_v1 view{};
         const mgmem_status status = mgmem_borrow_acquire_v1(state_->native, handle_,
                                                            offset, length, access, &view);
@@ -284,6 +314,8 @@ public:
         return with_borrow<MGMEM_WRITE>(offset, length, std::forward<Function>(body));
     }
 
+    // Non-checked PROVIDER_ERROR indicates a callback contract violation and
+    // leaves the wrapper non-empty so subsequent destruction enforces fail-stop.
     [[nodiscard]] mgmem_status release() noexcept {
         if (!state_) return MGMEM_OK;
         const mgmem_status status = mgmem_release_v1(state_->native, handle_);
@@ -306,26 +338,54 @@ private:
 
     template<uint32_t Access, class Function>
     MGMEM_CPP_BORROW_INLINE mgmem_status with_borrow(uint64_t offset, uint64_t length, Function &&body) const {
+        static_assert(Access == MGMEM_READ || Access == MGMEM_WRITE,
+                      "Borrow access must be MGMEM_READ or MGMEM_WRITE");
         using pointer = std::conditional_t<Access == MGMEM_READ, const void *, void *>;
         using result = std::invoke_result_t<Function, pointer, uint64_t>;
         static_assert(std::is_same<result, void>::value ||
                       std::is_same<result, mgmem_status>::value,
                       "Borrow body must return void or mgmem_status");
-        mgmem::borrow view;
-        const auto acquired = acquire_borrow(offset, length, Access, view);
+        if (!state_) return MGMEM_INVALID_ARGUMENT;
+        if (state_->quarantined()) return MGMEM_PROVIDER_ERROR;
+        mgmem_borrow_v1 view{};
+        const mgmem_status acquired = mgmem_borrow_acquire_v1(state_->native, handle_,
+                                                              offset, length, Access, &view);
         if (acquired != MGMEM_OK) return acquired;
-        pointer address;
-        if constexpr (Access == MGMEM_READ) address = view.data();
-        else address = view.write_data();
+        // The body may move/release the owner and domain. Pin the shared domain
+        // state and checked flag locally; the stack-local view avoids a second
+        // 40-byte borrow copy and releases once on both normal and unwind paths.
+        struct scoped_lease {
+            std::shared_ptr<detail::domain_state> state;
+            const mgmem_handle_v1 &lease;
+            bool checked;
+            bool active;
+            ~scoped_lease() noexcept {
+                if (!active) return;
+                const mgmem_status status = mgmem_borrow_release_v1(state->native, lease);
+                if (status == MGMEM_OK) return;
+                if (checked && status == MGMEM_PROVIDER_ERROR) {
+                    state->quarantine();
+                    return;
+                }
+                detail::require_cleanup(status);
+            }
+        };
+        scoped_lease guard{state_, view.lease, checked_, true};
         mgmem_status body_status = MGMEM_OK;
         if constexpr (std::is_same<result, void>::value)
-            std::forward<Function>(body)(address, view.size_bytes());
-        else body_status = std::forward<Function>(body)(address, view.size_bytes());
-        // The body may move/release the owner and domain. Only the local lease
-        // is used from here; it already pins the native domain and payload.
-        const auto released = view.release();
-        if (released != MGMEM_OK && view) detail::require_cleanup(released);
-        return released == MGMEM_OK ? body_status : released;
+            std::forward<Function>(body)(static_cast<pointer>(view.data), uint64_t{view.length});
+        else
+            body_status = std::forward<Function>(body)(static_cast<pointer>(view.data), uint64_t{view.length});
+        guard.active = false;
+        const mgmem_status released = mgmem_borrow_release_v1(guard.state->native, view.lease);
+        if (released != MGMEM_OK) {
+            if (guard.checked && released == MGMEM_PROVIDER_ERROR) {
+                guard.state->quarantine();
+                return released;
+            }
+            detail::require_cleanup(released);
+        }
+        return body_status;
     }
 
     void cleanup() noexcept {
@@ -365,6 +425,7 @@ public:
             auto state = std::make_shared<detail::domain_state>();
             const mgmem_status status = mgmem_domain_create_v1(&options, &state->native);
             if (status != MGMEM_OK) return status;
+            if (!state->native) return MGMEM_PROVIDER_ERROR;
             out.state_ = std::move(state);
             return MGMEM_OK;
         } catch (const std::bad_alloc &) {
@@ -374,40 +435,27 @@ public:
         }
     }
 
+    // Convenience creators target C ABI 1.1+ (MGMEM_ABI_MINOR).
     [[nodiscard]] static mgmem_status create_system(uint64_t budget, domain &out,
                                      const mgmem_provider_v1 *provider = nullptr) noexcept {
-        mgmem_domain_options_v1 options{};
-        options.struct_size = sizeof(options);
-        options.abi_major = MGMEM_ABI_MAJOR;
-        options.abi_minor = MGMEM_ABI_MINOR;
-        options.mode = MGMEM_SYSTEM;
-        options.budget_bytes = budget;
-        options.provider = provider;
-        return create(options, out);
+        return create(detail::make_domain_options(MGMEM_SYSTEM, budget, 0, provider), out);
     }
 
     [[nodiscard]] static mgmem_status create_arena(uint64_t budget, uint64_t chunk, domain &out,
                                     const mgmem_provider_v1 *provider = nullptr) noexcept {
-        mgmem_domain_options_v1 options{};
-        options.struct_size = sizeof(options);
-        options.abi_major = MGMEM_ABI_MAJOR;
-        options.abi_minor = MGMEM_ABI_MINOR;
-        options.mode = MGMEM_ARENA;
-        options.budget_bytes = budget;
-        options.arena_chunk_bytes = chunk;
-        options.provider = provider;
-        return create(options, out);
+        return create(detail::make_domain_options(MGMEM_ARENA, budget, chunk, provider), out);
     }
 
     [[nodiscard]] mgmem_status allocate(uint64_t bytes, uint64_t alignment, owned_allocation &out) const noexcept {
-        if (!state_ || out) return MGMEM_INVALID_ARGUMENT;
-        if (state_->quarantined()) return MGMEM_PROVIDER_ERROR;
+        const auto precheck = detail::check_open_output(state_, out);
+        if (precheck != MGMEM_OK) return precheck;
         mgmem_handle_v1 handle{};
         const mgmem_status status = mgmem_allocate_v1(state_->native, bytes, alignment, &handle);
         if (status != MGMEM_OK) return status;
         out.state_ = state_;
         out.handle_ = handle;
         out.bytes_ = bytes;
+        out.checked_ = false;
         return MGMEM_OK;
     }
 
@@ -424,14 +472,38 @@ public:
     // Arena storage remains retained until explicit reset/trim, as with allocate.
     template<class Function>
     [[nodiscard]] mgmem_status with_allocation(uint64_t bytes, uint64_t alignment, Function &&body) const {
-        owned_allocation allocation;
-        const auto allocation_status = allocate(bytes, alignment, allocation);
+        using result = std::invoke_result_t<Function, void *, uint64_t>;
+        static_assert(std::is_same<result, void>::value ||
+                      std::is_same<result, mgmem_status>::value,
+                      "Borrow body must return void or mgmem_status");
+        if (!state_) return MGMEM_INVALID_ARGUMENT;
+        if (state_->quarantined()) return MGMEM_PROVIDER_ERROR;
+        mgmem_handle_v1 handle{};
+        const mgmem_status allocation_status = mgmem_allocate_v1(state_->native, bytes, alignment, &handle);
         if (allocation_status != MGMEM_OK) return allocation_status;
-        // Pass values to the workspace callback as before, including callbacks
-        // that accept an rvalue pointer or length.
-        return allocation.with_write([&body](void *workspace, uint64_t length) -> decltype(auto) {
-            return std::forward<Function>(body)(std::move(workspace), std::move(length));
-        });
+        // One local shared_ptr pin covers both owner and WRITE lease because
+        // the workspace owner is never exposed to the callback body.
+        struct scoped_workspace {
+            std::shared_ptr<detail::domain_state> state;
+            mgmem_handle_v1 owner;
+            mgmem_borrow_v1 view{};
+            bool has_lease = false;
+            ~scoped_workspace() noexcept {
+                if (has_lease) detail::require_cleanup(mgmem_borrow_release_v1(state->native, view.lease));
+                detail::require_cleanup(mgmem_release_v1(state->native, owner));
+            }
+        };
+        scoped_workspace workspace{state_, handle, {}, false};
+        const mgmem_status borrow_status = mgmem_borrow_acquire_v1(
+            workspace.state->native, handle, 0, bytes, MGMEM_WRITE, &workspace.view);
+        if (borrow_status != MGMEM_OK) return borrow_status;
+        workspace.has_lease = true;
+        mgmem_status body_status = MGMEM_OK;
+        if constexpr (std::is_same<result, void>::value)
+            std::forward<Function>(body)(static_cast<void *>(workspace.view.data), uint64_t{workspace.view.length});
+        else
+            body_status = std::forward<Function>(body)(static_cast<void *>(workspace.view.data), uint64_t{workspace.view.length});
+        return body_status;
     }
 
     template<class Function>
@@ -440,102 +512,64 @@ public:
     }
 
     [[nodiscard]] mgmem_status import_external(const mgmem_external_buffer_v1 &buffer, owned_allocation &out) const noexcept {
-        if (!state_ || out) return MGMEM_INVALID_ARGUMENT;
-        if (state_->quarantined()) return MGMEM_PROVIDER_ERROR;
-        mgmem_handle_v1 handle{};
-        const mgmem_status status = mgmem_import_external_v1(state_->native, &buffer, &handle);
-        if (status != MGMEM_OK) return status;
-        out.state_ = state_;
-        out.handle_ = handle;
-        out.bytes_ = buffer.capacity_bytes;
-        return MGMEM_OK;
+        return import_with<0, false>(buffer, out, [](mgmem_domain *native, const mgmem_external_buffer_v1 *desc, mgmem_handle_v1 *handle) noexcept {
+            return mgmem_import_external_v1(native, desc, handle);
+        });
     }
 
     // This method links the optional checked-import symbol. Deploy a runtime
     // that actually exports it; ABI minor 1 alone does not guarantee support.
     [[nodiscard]] mgmem_status import_external_checked(const mgmem_external_buffer_checked_v1 &buffer,
                                          owned_allocation &out) const noexcept {
-        if (!state_ || out) return MGMEM_INVALID_ARGUMENT;
-        if (state_->quarantined()) return MGMEM_PROVIDER_ERROR;
-        if ((mgmem_capabilities_v1() & MGMEM_CAP_CHECKED_EXTERNAL_RELEASE) == 0) return MGMEM_UNSUPPORTED;
-        mgmem_handle_v1 handle{};
-        const mgmem_status status = mgmem_import_external_checked_v1(state_->native, &buffer, &handle);
-        if (status != MGMEM_OK) {
-            if (status == MGMEM_PROVIDER_ERROR) state_->observe_checked_import_error();
-            return status;
-        }
-        out.state_ = state_;
-        out.handle_ = handle;
-        out.bytes_ = buffer.capacity_bytes;
-        out.checked_ = true;
-        return MGMEM_OK;
+        return import_with<MGMEM_CAP_CHECKED_EXTERNAL_RELEASE, true>(buffer, out,
+            [](mgmem_domain *native, const mgmem_external_buffer_checked_v1 *desc, mgmem_handle_v1 *handle) noexcept {
+                return mgmem_import_external_checked_v1(native, desc, handle);
+            });
     }
 
     // These methods link optional arena-import symbols. The selected runtime
     // must export them as well as advertise MGMEM_CAP_ARENA_EXTERNAL_IMPORT.
     [[nodiscard]] mgmem_status import_external_arena(const mgmem_external_buffer_v1 &buffer,
                                        owned_allocation &out) const noexcept {
-        if (!state_ || out) return MGMEM_INVALID_ARGUMENT;
-        if (state_->quarantined()) return MGMEM_PROVIDER_ERROR;
-        if ((mgmem_capabilities_v1() & MGMEM_CAP_ARENA_EXTERNAL_IMPORT) == 0) return MGMEM_UNSUPPORTED;
-        mgmem_handle_v1 handle{};
-        const mgmem_status status = mgmem_import_external_arena_v1(state_->native, &buffer, &handle);
-        if (status != MGMEM_OK) return status;
-        out.state_ = state_;
-        out.handle_ = handle;
-        out.bytes_ = buffer.capacity_bytes;
-        return MGMEM_OK;
+        return import_with<MGMEM_CAP_ARENA_EXTERNAL_IMPORT, false>(buffer, out,
+            [](mgmem_domain *native, const mgmem_external_buffer_v1 *desc, mgmem_handle_v1 *handle) noexcept {
+                return mgmem_import_external_arena_v1(native, desc, handle);
+            });
     }
 
     [[nodiscard]] mgmem_status import_external_arena_checked(const mgmem_external_buffer_checked_v1 &buffer,
                                                owned_allocation &out) const noexcept {
-        if (!state_ || out) return MGMEM_INVALID_ARGUMENT;
-        if (state_->quarantined()) return MGMEM_PROVIDER_ERROR;
-        const uint64_t required = MGMEM_CAP_ARENA_EXTERNAL_IMPORT | MGMEM_CAP_CHECKED_EXTERNAL_RELEASE;
-        if ((mgmem_capabilities_v1() & required) != required) return MGMEM_UNSUPPORTED;
-        mgmem_handle_v1 handle{};
-        const mgmem_status status = mgmem_import_external_arena_checked_v1(state_->native, &buffer, &handle);
-        if (status != MGMEM_OK) {
-            if (status == MGMEM_PROVIDER_ERROR) state_->observe_checked_import_error();
-            return status;
-        }
-        out.state_ = state_;
-        out.handle_ = handle;
-        out.bytes_ = buffer.capacity_bytes;
-        out.checked_ = true;
-        return MGMEM_OK;
+        return import_with<MGMEM_CAP_ARENA_EXTERNAL_IMPORT | MGMEM_CAP_CHECKED_EXTERNAL_RELEASE, true>(buffer, out,
+            [](mgmem_domain *native, const mgmem_external_buffer_checked_v1 *desc, mgmem_handle_v1 *handle) noexcept {
+                return mgmem_import_external_arena_checked_v1(native, desc, handle);
+            });
     }
 
     [[nodiscard]] mgmem_status set_budget(uint64_t bytes) const noexcept {
-        return !state_ ? MGMEM_INVALID_ARGUMENT : state_->quarantined() ? MGMEM_PROVIDER_ERROR :
-            mgmem_domain_set_budget_v1(state_->native, bytes);
+        return invoke_unquarantined(&mgmem_domain_set_budget_v1, bytes);
     }
 
     [[nodiscard]] mgmem_status import_snapshot(mgmem_import_snapshot_v1 &out) const noexcept {
-        return state_ ? mgmem_domain_import_snapshot_v1(state_->native, &out, sizeof(out)) : MGMEM_INVALID_ARGUMENT;
+        return invoke_native(&mgmem_domain_import_snapshot_v1, &out, static_cast<uint32_t>(sizeof(out)));
     }
 
     [[nodiscard]] mgmem_status begin_close() const noexcept {
-        return state_ ? mgmem_domain_begin_close_v1(state_->native) : MGMEM_INVALID_ARGUMENT;
+        return invoke_native(&mgmem_domain_begin_close_v1);
     }
     [[nodiscard]] mgmem_status collect() const noexcept {
-        return !state_ ? MGMEM_INVALID_ARGUMENT : state_->quarantined() ? MGMEM_PROVIDER_ERROR :
-            mgmem_domain_collect_v1(state_->native);
+        return invoke_unquarantined(&mgmem_domain_collect_v1);
     }
     [[nodiscard]] mgmem_status drain(uint64_t timeout_ms) const noexcept {
-        return !state_ ? MGMEM_INVALID_ARGUMENT : state_->quarantined() ? MGMEM_PROVIDER_ERROR :
-            mgmem_domain_drain_v1(state_->native, timeout_ms);
+        return invoke_unquarantined(&mgmem_domain_drain_v1, timeout_ms);
     }
     [[nodiscard]] mgmem_status reset() const noexcept {
-        return !state_ ? MGMEM_INVALID_ARGUMENT : state_->quarantined() ? MGMEM_PROVIDER_ERROR :
-            mgmem_arena_reset_v1(state_->native);
+        return invoke_unquarantined(&mgmem_arena_reset_v1);
     }
     [[nodiscard]] mgmem_status trim() const noexcept {
-        return !state_ ? MGMEM_INVALID_ARGUMENT : state_->quarantined() ? MGMEM_PROVIDER_ERROR :
-            mgmem_domain_trim_v1(state_->native);
+        return invoke_unquarantined(&mgmem_domain_trim_v1);
     }
     [[nodiscard]] mgmem_status snapshot(mgmem_snapshot_v1 &out) const noexcept {
-        return state_ ? mgmem_domain_snapshot_v1(state_->native, &out, sizeof(out)) : MGMEM_INVALID_ARGUMENT;
+        return invoke_native(&mgmem_domain_snapshot_v1, &out, static_cast<uint32_t>(sizeof(out)));
     }
 
     // Read-only: snapshots first, sticky flag last. Deliberately not gated
@@ -555,6 +589,40 @@ public:
     }
 
 private:
+    template<uint64_t RequiredCaps, bool Checked, class Buffer, class Call>
+    mgmem_status import_with(const Buffer &buffer, owned_allocation &out, Call &&call) const noexcept {
+        const auto precheck = detail::check_open_output(state_, out);
+        if (precheck != MGMEM_OK) return precheck;
+        if constexpr (RequiredCaps != 0) {
+            if ((mgmem_capabilities_v1() & RequiredCaps) != RequiredCaps) return MGMEM_UNSUPPORTED;
+        }
+        const uint64_t capacity = buffer.capacity_bytes;
+        mgmem_handle_v1 handle{};
+        const mgmem_status status = call(state_->native, &buffer, &handle);
+        if (status != MGMEM_OK) {
+            if constexpr (Checked) {
+                if (status == MGMEM_PROVIDER_ERROR) state_->observe_checked_import_error();
+            }
+            return status;
+        }
+        out.state_ = state_;
+        out.handle_ = handle;
+        out.bytes_ = capacity;
+        out.checked_ = Checked;
+        return MGMEM_OK;
+    }
+
+    template<class Function, class... Args>
+    mgmem_status invoke_native(Function function, Args... args) const noexcept {
+        return state_ ? function(state_->native, args...) : MGMEM_INVALID_ARGUMENT;
+    }
+
+    template<class Function, class... Args>
+    mgmem_status invoke_unquarantined(Function function, Args... args) const noexcept {
+        return !state_ ? MGMEM_INVALID_ARGUMENT : state_->quarantined() ? MGMEM_PROVIDER_ERROR :
+            function(state_->native, args...);
+    }
+
     std::shared_ptr<detail::domain_state> state_;
 };
 

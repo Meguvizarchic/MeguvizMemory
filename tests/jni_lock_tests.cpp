@@ -34,6 +34,7 @@ mgmem_status test_pressure_snapshot(mgmem_pressure_controller *control,mgmem_pre
     if(mode==1)return MGMEM_PROVIDER_ERROR;
     if(mode==2)out->state=MGMEM_OPEN;
     if(mode==3)out->domain.struct_size=0;
+    if(mode==4)out->domain.abi_minor=MGMEM_ABI_MINOR+1;
     return MGMEM_OK;
 }
 }
@@ -69,9 +70,10 @@ struct Fixture {
     u64 id=100;
     std::atomic<unsigned> calls{0},global_deletes{0},attach_calls{0},detach_calls{0};
     std::atomic<unsigned> forbidden_pending_calls{0},global_attempts{0},global_created{0};
+    std::atomic<unsigned> local_created{0},local_deleted{0};
     std::atomic<int> fail_binding_step{-1},callback_status{-1};
     std::atomic<bool> jni_unlocked{true},snapshot_reentered{true},foreign_unlocked{false};
-    std::atomic<bool> detached{false},attach_fails{false},throw_once{false};
+    std::atomic<bool> detached{false},attach_fails{false},throw_once{false},fail_new_array{false};
     std::atomic<bool> block_callback{false},entered{false},resume{false};
     std::mutex gate;std::condition_variable changed;
     std::atomic<unsigned> lifetime_retains{0},lifetime_releases{0};
@@ -115,9 +117,11 @@ jobject JNICALL new_global(JNIEnv *,jobject obj) {
     ++active->global_created;return obj;
 }
 void JNICALL delete_global(JNIEnv *,jobject) {operation();++active->global_deletes;}
+void JNICALL delete_local(JNIEnv *,jobject obj) {operation();if(obj)++active->local_deleted;}
 jclass JNICALL object_class(JNIEnv *,jobject) {
     if(forbidden_pending())return nullptr;
-    operation();if(active->fail_binding_step==3){pending_exception=true;return nullptr;}return reinterpret_cast<jclass>(4);
+    operation();if(active->fail_binding_step==3){pending_exception=true;return nullptr;}
+    ++active->local_created;return reinterpret_cast<jclass>(4);
 }
 jmethodID JNICALL method(JNIEnv *,jclass,const char *,const char *) {
     if(forbidden_pending())return nullptr;
@@ -128,9 +132,17 @@ jint JNICALL java_vm(JNIEnv *,JavaVM **out) {
     operation();if(active->fail_binding_step==5){pending_exception=true;*out=nullptr;return JNI_ERR;}
     *out=&vm;return JNI_OK;
 }
-jclass JNICALL find_class(JNIEnv *,const char *) {if(forbidden_pending())return nullptr;operation();return reinterpret_cast<jclass>(4);}
+jclass JNICALL find_class(JNIEnv *,const char *) {
+    if(forbidden_pending())return nullptr;
+    operation();++active->local_created;return reinterpret_cast<jclass>(4);
+}
 jint JNICALL throw_new(JNIEnv *,jclass,const char *) {if(forbidden_pending())return JNI_ERR;operation();pending_exception=true;return JNI_OK;}
-jlongArray JNICALL new_array(JNIEnv *,jsize) {if(forbidden_pending())return nullptr;operation();return reinterpret_cast<jlongArray>(5);}
+jlongArray JNICALL new_array(JNIEnv *,jsize) {
+    if(forbidden_pending())return nullptr;
+    operation();
+    if(active->fail_new_array.exchange(false)){pending_exception=true;return reinterpret_cast<jlongArray>(5);}
+    return reinterpret_cast<jlongArray>(5);
+}
 void JNICALL set_array(JNIEnv *,jlongArray,jsize,jsize size,const jlong *values) {
     if(forbidden_pending())return;
     operation();if(size==16){std::lock_guard<std::mutex> lock(active->values_mutex);std::copy(values,values+16,active->values.begin());}
@@ -154,6 +166,7 @@ void JNICALL call(JNIEnv *,jobject,jmethodID,va_list args) {
 void initialize() {
     vm_functions.GetEnv=&get_env;vm_functions.AttachCurrentThread=&attach;vm_functions.DetachCurrentThread=&detach;
     env_functions.GetArrayLength=&length;env_functions.NewGlobalRef=&new_global;env_functions.DeleteGlobalRef=&delete_global;
+    env_functions.DeleteLocalRef=&delete_local;
     env_functions.GetObjectClass=&object_class;env_functions.GetMethodID=&method;env_functions.GetJavaVM=&java_vm;
     env_functions.NewLongArray=&new_array;env_functions.SetLongArrayRegion=&set_array;
     env_functions.ExceptionCheck=&exception_check;env_functions.ExceptionClear=&exception_clear;
@@ -166,9 +179,10 @@ void make_done(Fixture &f,mgmem_status status=MGMEM_OK) {
     f.state->final_snapshot_available=true;
     f.state->vm=&vm;f.state->listener=reinterpret_cast<jobject>(1);
     f.state->final_buffer=reinterpret_cast<jlongArray>(2);f.state->completion_method=reinterpret_cast<jmethodID>(3);
-    std::lock_guard<std::mutex> lock(registry_mutex);bridges.emplace(f.id,f.state);
+    auto &r=pressure_registry();
+    std::lock_guard<std::mutex> lock(r.mutex);r.bridges.emplace(f.id,f.state);
 }
-bool exists(u64 id) {std::lock_guard<std::mutex> lock(registry_mutex);return bridges.count(id)!=0;}
+bool exists(u64 id) {auto &r=pressure_registry();std::lock_guard<std::mutex> lock(r.mutex);return r.bridges.count(id)!=0;}
 void lifetime_retain(void *p) {++static_cast<Fixture *>(p)->lifetime_retains;}
 void lifetime_release(void *p) {
     auto &f=*static_cast<Fixture *>(p);
@@ -274,19 +288,20 @@ bool binding_exception_matrix() {
         Fixture f;active=&f;pending_exception=false;f.fail_binding_step=step;f.id=900+bind*10+step;
         if(bind) {
             f.state=std::make_shared<Bridge>();f.state->ready=true;
-            std::lock_guard<std::mutex> lock(registry_mutex);bridges.emplace(f.id,f.state);
+            auto &r=pressure_registry();
+            std::lock_guard<std::mutex> lock(r.mutex);r.bridges.emplace(f.id,f.state);
         }
         size_t before;
-        {std::lock_guard<std::mutex> lock(registry_mutex);before=bridges.size();}
+        {auto &r=pressure_registry();std::lock_guard<std::mutex> lock(r.mutex);before=r.bridges.size();}
         const auto result=bind ? static_cast<jlong>(JNI_NAME(nativeBind)(&env,nullptr,static_cast<jlong>(f.id),
                                 reinterpret_cast<jobject>(1),reinterpret_cast<jlongArray>(2)))
                                : JNI_NAME(nativeCreate)(&env,nullptr,4096,2048,0,256,
                                 reinterpret_cast<jobject>(1),reinterpret_cast<jlongArray>(2));
         size_t after;
-        {std::lock_guard<std::mutex> lock(registry_mutex);after=bridges.size();}
+        {auto &r=pressure_registry();std::lock_guard<std::mutex> lock(r.mutex);after=r.bridges.size();}
         const bool status=bind ? result==(step==0?MGMEM_INVALID_ARGUMENT:MGMEM_OUT_OF_MEMORY) : result==0;
         const bool preserved=pending_exception && f.forbidden_pending_calls==0 &&
-            f.global_deletes==f.global_created && before==after;
+            f.global_deletes==f.global_created && f.local_deleted==f.local_created && before==after;
         bool unbound=true;
         if(bind) {
             {std::lock_guard<std::mutex> lock(f.state->mutex);
@@ -299,17 +314,69 @@ bool binding_exception_matrix() {
             unbound=unbound && retry==MGMEM_OK && f.state->listener && f.state->final_buffer && f.state->vm;
             env.DeleteGlobalRef(f.state->listener);env.DeleteGlobalRef(f.state->final_buffer);
             f.state->listener=nullptr;f.state->final_buffer=nullptr;
-            {std::lock_guard<std::mutex> lock(registry_mutex);bridges.erase(f.id);}
-            unbound=unbound && f.global_created==f.global_deletes;
+            {auto &r=pressure_registry();std::lock_guard<std::mutex> lock(r.mutex);r.bridges.erase(f.id);}
+            unbound=unbound && f.global_created==f.global_deletes && f.local_created==f.local_deleted;
         }
         if(!status || !preserved || !unbound) {
             std::cerr<<"binding exception case failed bind="<<bind<<" step="<<step
                      <<" result="<<result<<" forbidden="<<f.forbidden_pending_calls
-                     <<" created="<<f.global_created<<" deleted="<<f.global_deletes<<"\n";
+                     <<" created="<<f.global_created<<" deleted="<<f.global_deletes
+                     <<" local_created="<<f.local_created<<" local_deleted="<<f.local_deleted<<"\n";
             return false;
         }
     }
+    // Verify fail() local ref cleanup and nativeSnapshot pending exception guard.
+    {
+        Fixture f;active=&f;pending_exception=false;
+        const auto bad=JNI_NAME(nativeCreate)(&env,nullptr,0,0,0,0,
+            reinterpret_cast<jobject>(1),reinterpret_cast<jlongArray>(2));
+        const bool fail_clean=bad==0 && pending_exception && f.local_created==1 &&
+            f.local_deleted==1 && f.forbidden_pending_calls==0;
+        pending_exception=false;
+        f.id=980;make_done(f,MGMEM_OK);f.fail_new_array=true;
+        const auto snap=JNI_NAME(nativeSnapshot)(&env,nullptr,static_cast<jlong>(f.id));
+        const bool snap_clean=snap==nullptr && pending_exception && f.forbidden_pending_calls==0;
+        pending_exception=false;
+        {auto &r=pressure_registry();std::lock_guard<std::mutex> lock(r.mutex);r.bridges.erase(f.id);}
+        if(!fail_clean || !snap_clean)return false;
+    }
     pending_exception=false;active=nullptr;return true;
+}
+bool snapshot_future_minor_case(bool owned) {
+    Fixture f;active=&f;pending_exception=false;
+    mgmem_domain *domain=nullptr;
+    if(owned) {
+        const auto id=JNI_NAME(nativeCreate)(&env,nullptr,4096,2048,0,256,
+                            reinterpret_cast<jobject>(1),reinterpret_cast<jlongArray>(2));
+        if(id<=0)return false;
+        f.id=static_cast<u64>(id);f.state=bridge(f.id);
+        if(!f.state || !f.state->owned)return false;
+    } else {
+        mgmem_domain_options_v1 options{sizeof(options),1,1,0,MGMEM_SYSTEM,0,4096,0,nullptr};
+        if(mgmem_domain_create_v1(&options,&domain)!=MGMEM_OK)return false;
+        mgmem_domain_lifetime_v1 life{sizeof(life),1,&f,&lifetime_retain,&lifetime_release};
+        mgmem_pressure_options_v1 policy{sizeof(policy),1,4096,2048,0,1,0};
+        if(mgmem_android_pressure_register_v1(domain,&life,&policy,&f.id)!=MGMEM_OK)return false;
+        f.state=bridge(f.id);
+        if(JNI_NAME(nativeBind)(&env,nullptr,static_cast<jlong>(f.id),
+            reinterpret_cast<jobject>(1),reinterpret_cast<jlongArray>(2))!=MGMEM_OK)return false;
+    }
+    f.state->closing.store(close_admitted);injected_snapshot_mode=4;
+    std::atomic<bool> finished{false};
+    std::thread reaper([state=f.state,id=f.id,&finished]{reap(id,state);finished=true;});
+    if(!bounded_wait([&]{return finished.load();},3000)) {
+        std::_Exit(5);
+    }
+    reaper.join();injected_snapshot_mode=0;
+    bool ok=!exists(f.id) && f.calls==1 && f.callback_status==MGMEM_OK &&
+        f.global_deletes==2 && f.local_created==f.local_deleted &&
+        (owned || (f.lifetime_retains==1 && f.lifetime_releases==1));
+    if(!owned) {
+        ok=ok && mgmem_domain_begin_close_v1(domain)==MGMEM_OK && mgmem_domain_collect_v1(domain)==MGMEM_OK &&
+            mgmem_domain_drain_v1(domain,0)==MGMEM_OK && mgmem_domain_destroy_v1(domain)==MGMEM_OK;
+    }
+    active=nullptr;
+    return ok;
 }
 bool snapshot_error_case(Fixture &f,bool owned,int mode) {
     active=&f;pending_exception=false;
@@ -370,7 +437,7 @@ bool snapshot_error_case(Fixture &f,bool owned,int mode) {
     if(owned){std::lock_guard<std::mutex> lock(f.state->mutex);f.state->owned->domain=nullptr;}
     clean=clean && mgmem_domain_begin_close_v1(domain)==MGMEM_OK && mgmem_domain_collect_v1(domain)==MGMEM_OK &&
         mgmem_domain_drain_v1(domain,0)==MGMEM_OK && mgmem_domain_destroy_v1(domain)==MGMEM_OK;
-    {std::lock_guard<std::mutex> lock(registry_mutex);bridges.erase(f.id);}
+    {auto &r=pressure_registry();std::lock_guard<std::mutex> lock(r.mutex);r.bridges.erase(f.id);}
     return clean;
 }
 bool auto_retry_case(Fixture &f,const std::string &test_case) {
@@ -434,7 +501,8 @@ bool auto_retry_case(Fixture &f,const std::string &test_case) {
     if(error) {
         JNI_NAME(nativePollCompletion)(&env,nullptr,static_cast<jlong>(f.id));
         publication=publication && f.calls==1 && f.global_deletes==0 && exists(f.id);
-        std::lock_guard<std::mutex> lock(registry_mutex);bridges.erase(f.id);
+        auto &r=pressure_registry();
+        std::lock_guard<std::mutex> lock(r.mutex);r.bridges.erase(f.id);
     }
     mgmem_snapshot_v1 snapshot{};
     const bool external_open=mgmem_domain_snapshot_v1(domain,&snapshot,sizeof(snapshot))==MGMEM_OK && snapshot.state==MGMEM_OPEN;
@@ -456,9 +524,19 @@ bool probe_close_case(Fixture &f) {
     if(id<=0)return false;
     f.id=static_cast<u64>(id);f.state=bridge(f.id);
     if(!f.state || !f.state->owned)return false;
+    // Boundary checks on invalid probe sizes and non-positive probe tokens.
+    const bool bad_zero=JNI_NAME(nativeHoldProbe)(&env,nullptr,static_cast<jlong>(f.id),0)==0 && pending_exception;
+    pending_exception=false;
+    const bool bad_large=JNI_NAME(nativeHoldProbe)(&env,nullptr,static_cast<jlong>(f.id),64LL*1024*1024+1)==0 && pending_exception;
+    pending_exception=false;
+    const bool bad_read=JNI_NAME(nativeReadProbe)(&env,nullptr,0)==JNI_FALSE &&
+        JNI_NAME(nativeReadProbe)(&env,nullptr,-1)==JNI_FALSE;
+    JNI_NAME(nativeReleaseProbe)(&env,nullptr,0);
+    JNI_NAME(nativeReleaseProbe)(&env,nullptr,-1);
     const auto probe=JNI_NAME(nativeHoldProbe)(&env,nullptr,static_cast<jlong>(f.id),64);
     if(!probe)return false;
     const bool readable=JNI_NAME(nativeReadProbe)(&env,nullptr,probe)==JNI_TRUE;
+    const bool snap_ok=JNI_NAME(nativeSnapshot)(&env,nullptr,static_cast<jlong>(f.id))!=nullptr;
     std::atomic<int> first{static_cast<int>(MGMEM_BUSY)};
     std::thread caller([&]{first.store(mgmem_android_pressure_unregister_v1(f.id));});
     // Longer than the 25 ms notification backstop, so a held Probe must keep the
@@ -470,8 +548,10 @@ bool probe_close_case(Fixture &f) {
     while(exists(f.id) && std::chrono::steady_clock::now()<deadline)std::this_thread::sleep_for(std::chrono::milliseconds(1));
     caller.join();
     const bool closed=first.load()==MGMEM_OK && !exists(f.id);
+    const bool locals_ok=f.local_created==f.local_deleted && f.forbidden_pending_calls==0;
     active=nullptr;
-    return readable && still_open && closed && f.calls==1 && f.global_deletes==2;
+    return bad_zero && bad_large && bad_read && readable && snap_ok && still_open && closed &&
+        locals_ok && f.calls==1 && f.global_deletes==2;
 }
 }
 int main(int argc,char **argv) {
@@ -484,12 +564,18 @@ int main(int argc,char **argv) {
         pass=close_admission_case(f,test_case=="close-admission-create-fail",test_case=="close-admission-detach-fail");
     } else if(test_case=="binding-exception-matrix") {
         pass=binding_exception_matrix();active=&f;
+    } else if(test_case=="snapshot-future-minor") {
+        pass=snapshot_future_minor_case(false) && snapshot_future_minor_case(true);active=&f;
     } else if(test_case=="snapshot-error-external" || test_case=="snapshot-error-owned" ||
               test_case=="snapshot-state-external" || test_case=="snapshot-state-owned" ||
               test_case=="snapshot-header-external" || test_case=="snapshot-header-owned") {
         const bool owned=test_case.find("-owned")!=std::string::npos;
         const int mode=test_case.find("snapshot-error-")==0?1:test_case.find("snapshot-state-")==0?2:3;
         pass=snapshot_error_case(f,owned,mode);
+        if(pass && mode==3) {
+            pass=snapshot_future_minor_case(owned);
+            active=&f;
+        }
     } else if(test_case=="auto-attach-recovery" || test_case=="auto-java-recovery" ||
        test_case=="auto-concurrent-poll" || test_case=="auto-error-quarantine") {
         pass=auto_retry_case(f,test_case);

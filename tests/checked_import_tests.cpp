@@ -234,7 +234,30 @@ int main(int argc, char **argv) {
     if (!std::strcmp(argv[1], "normal")) normal();
     else if (!std::strcmp(argv[1], "failure-owner")) failure(false, false);
     else if (!std::strcmp(argv[1], "failure-lease")) failure(true, false);
-    else if (!std::strcmp(argv[1], "exception")) failure(false, true);
+    else if (!std::strcmp(argv[1], "exception")) {
+        failure(false, true);
+        static Owner lease_throw_owner;
+        lease_throw_owner.release_status = MGMEM_BUSY;
+        lease_throw_owner.release_throws = true;
+        auto *ld = create(); auto lb = lease_throw_owner.checked(); lb.external_id = 1235;
+        mgmem_handle_v1 lh{}; CHECK(mgmem_import_external_checked_v1(ld, &lb, &lh) == MGMEM_OK);
+        mgmem_borrow_v1 lv{}; CHECK(mgmem_borrow_acquire_v1(ld, lh, 0, 64, MGMEM_READ, &lv) == MGMEM_OK);
+        CHECK(mgmem_release_v1(ld, lh) == MGMEM_OK);
+        CHECK(mgmem_borrow_release_v1(ld, lv.lease) == MGMEM_PROVIDER_ERROR);
+        CHECK(mgmem_borrow_release_v1(ld, lv.lease) == MGMEM_STALE_HANDLE && lease_throw_owner.releases == 1);
+        quarantined(ld);
+        static Owner ao; ao.release_throws = true; ao.release_status = MGMEM_BUSY;
+        mgmem_domain_options_v1 opts{}; opts.struct_size = sizeof(opts); opts.abi_major = MGMEM_ABI_MAJOR;
+        opts.abi_minor = MGMEM_ABI_MINOR; opts.mode = MGMEM_ARENA; opts.budget_bytes = 128; opts.arena_chunk_bytes = 64;
+        mgmem_domain *ad = nullptr; CHECK(mgmem_domain_create_v1(&opts, &ad) == MGMEM_OK);
+        auto ab = ao.checked(); ab.external_id = 1236; mgmem_handle_v1 ah{};
+        CHECK(mgmem_import_external_arena_checked_v1(ad, &ab, &ah) == MGMEM_OK);
+        mgmem_borrow_v1 av{}; CHECK(mgmem_borrow_acquire_v1(ad, ah, 0, 64, MGMEM_READ, &av) == MGMEM_OK);
+        CHECK(mgmem_release_v1(ad, ah) == MGMEM_OK);
+        CHECK(mgmem_borrow_release_v1(ad, av.lease) == MGMEM_PROVIDER_ERROR);
+        CHECK(mgmem_borrow_release_v1(ad, av.lease) == MGMEM_STALE_HANDLE && ao.releases == 1);
+        quarantined(ad);
+    }
     else if (!std::strcmp(argv[1], "rollback")) rollback();
     else if (!std::strcmp(argv[1], "race-checked")) race_checked();
     else if (!std::strcmp(argv[1], "race-legacy")) race_legacy_reuse();

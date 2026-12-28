@@ -11,7 +11,6 @@
 #include <jni.h>
 
 #include <atomic>
-#include <array>
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
@@ -43,6 +42,15 @@ constexpr mgmem_status managed_guard_limit = 260;
 enum State : jint { OPEN = 0, CLOSING = 1, CLOSED = 2, QUARANTINED = 3 };
 enum PressurePhase { PRESSURE_NONE, PRESSURE_ATTACHING, PRESSURE_OPEN, PRESSURE_CLOSING, PRESSURE_CLOSED };
 
+// Allocated lazily during pressure cleanup (before mgmem_pressure_destroy_v2)
+// so OPEN domains and non-pressure domains avoid 4 KiB inline cold storage.
+struct PressureFinalState {
+    mgmem_pressure_snapshot_v2 snapshot{};
+    std::unique_ptr<mgmem_pressure_event_result_v2[]> results;
+    u64 result_first = 0;
+    size_t result_count = 0;
+};
+
 struct Domain {
     std::mutex mutex;
     std::condition_variable changed;
@@ -51,19 +59,16 @@ struct Domain {
     mgmem_status failure = MGMEM_OK;
     u64 inflight = 0, owners = 0, pins = 0;
     bool ready = false, destroying = false;
-    bool worker_started = false, final_valid = false;
+    bool worker_started = false;
+    bool pressure_worker_started = false, pressure_cleanup_owned = false;
     std::atomic<bool> claimed{false};
     std::atomic<bool> emergency{false};
-    mgmem_snapshot_v1 final_snapshot{};
-    std::thread worker;
     mgmem_pressure_controller *pressure = nullptr;
     PressurePhase pressure_phase = PRESSURE_NONE;
     u64 pressure_generation = 0, pressure_calls = 0, direct_budget_calls = 0;
-    bool pressure_worker_started = false, pressure_cleanup_owned = false, pressure_final_valid = false;
-    mgmem_pressure_snapshot_v2 pressure_final{};
-    std::array<mgmem_pressure_event_result_v2, managed_pressure_results> pressure_results{};
-    u64 pressure_result_first = 0;
-    size_t pressure_result_count = 0;
+    std::unique_ptr<mgmem_snapshot_v1> final_snapshot;
+    std::unique_ptr<PressureFinalState> pressure_final;
+    std::thread worker;
     std::thread pressure_worker;
 };
 
@@ -76,9 +81,9 @@ struct Owner {
 };
 
 struct CloseGuard {
-    std::mutex mutex;
     std::shared_ptr<Domain> domain;
-    bool ready = false, live = false;
+    // 0 = initializing, 1 = live, 2 = exited
+    std::atomic<uint8_t> state{0};
 };
 
 struct Registry {
@@ -215,12 +220,15 @@ void quarantine(const std::shared_ptr<Domain> &d, mgmem_status status) noexcept 
     d->changed.notify_all();
 }
 
+// Caller holds a live std::shared_ptr<Domain> across the guard's stack scope.
 struct Operation {
-    std::shared_ptr<Domain> domain;
+    const std::shared_ptr<Domain> &domain;
     mgmem_status status = MGMEM_PROVIDER_ERROR;
     bool admitted = false;
+    bool release_owner = false;
+    bool rollback_pin = false;
 
-    Operation(std::shared_ptr<Domain> value, bool allow_closing) : domain(std::move(value)) {
+    Operation(const std::shared_ptr<Domain> &value, bool allow_closing) : domain(value) {
         if (!domain) { status = MGMEM_STALE_HANDLE; return; }
         std::lock_guard<std::mutex> lock(domain->mutex);
         if (!domain->ready || !domain->claimed.load(std::memory_order_acquire)) { status = MGMEM_BUSY; return; }
@@ -232,13 +240,45 @@ struct Operation {
         ++domain->inflight; admitted = true; status = MGMEM_OK;
     }
 
+    // Admit an OPEN-state borrow operation, range check, and pin count in one lock.
+    Operation(const std::shared_ptr<Domain> &value, u64 offset, u64 bytes, u64 owner_bytes) : domain(value) {
+        if (!domain) { status = MGMEM_STALE_HANDLE; return; }
+        std::lock_guard<std::mutex> lock(domain->mutex);
+        if (!domain->ready || !domain->claimed.load(std::memory_order_acquire)) { status = MGMEM_BUSY; return; }
+        if (domain->emergency.load(std::memory_order_acquire) || domain->state == QUARANTINED) return;
+        if (domain->state != OPEN || domain->destroying) { status = MGMEM_IS_CLOSED; return; }
+        if (domain->inflight == std::numeric_limits<u64>::max()) { status = MGMEM_OVERFLOW; return; }
+        if (offset > owner_bytes || bytes > owner_bytes - offset) { status = MGMEM_INVALID_ARGUMENT; return; }
+        if (!reserve(registry().pins, max_pins)) { status = managed_pin_limit; return; }
+        ++domain->inflight;
+        ++domain->pins;
+        admitted = true;
+        rollback_pin = true;
+        status = MGMEM_OK;
+    }
+
+    Operation(const std::shared_ptr<Domain> &&, bool) = delete;
+    Operation(const std::shared_ptr<Domain> &&, u64, u64, u64) = delete;
+    Operation(const Operation &) = delete;
+    Operation &operator=(const Operation &) = delete;
+
     ~Operation() noexcept {
         if (!admitted) return;
+        bool notify = false;
         try {
             std::lock_guard<std::mutex> lock(domain->mutex);
+            if (release_owner) --domain->owners;
+            if (rollback_pin) {
+                --domain->pins;
+                registry().pins.fetch_sub(1, std::memory_order_release);
+            }
             --domain->inflight;
-        } catch (...) { domain->emergency.store(true, std::memory_order_release); }
-        domain->changed.notify_all();
+            notify = domain->state != OPEN && domain->inflight == 0 && domain->owners == 0 && domain->pins == 0;
+        } catch (...) {
+            domain->emergency.store(true, std::memory_order_release);
+            notify = true;
+        }
+        if (notify) domain->changed.notify_all();
     }
 };
 
@@ -254,32 +294,35 @@ struct LeasePin {
 void drop_pin(LeasePin *pin) noexcept {
     if (pin->references.fetch_sub(1, std::memory_order_acq_rel) != 1) return;
     const auto domain = pin->domain;
+    bool notify = false;
     try {
         std::lock_guard<std::mutex> lock(domain->mutex);
         --domain->pins;
         registry().pins.fetch_sub(1, std::memory_order_release);
+        notify = domain->state != OPEN && domain->inflight == 0 && domain->owners == 0 && domain->pins == 0;
     } catch (...) {
         // Keep the count/slot reserved and prevent destruction on uncertainty.
         domain->emergency.store(true, std::memory_order_release);
+        notify = true;
     }
-    domain->changed.notify_all();
+    if (notify) domain->changed.notify_all();
     delete pin;
 }
 
 void retain_pin(void *context) noexcept {
     auto *pin = static_cast<LeasePin *>(context);
     if (pin->retained.exchange(true, std::memory_order_acq_rel))
-        pin->domain->emergency.store(true, std::memory_order_release);
+        quarantine(pin->domain, MGMEM_PROVIDER_ERROR);
 }
 
 void release_pin(void *context) noexcept {
     auto *pin = static_cast<LeasePin *>(context);
     if (pin->released.exchange(true, std::memory_order_acq_rel)) {
-        pin->domain->emergency.store(true, std::memory_order_release);
+        quarantine(pin->domain, MGMEM_PROVIDER_ERROR);
         return;
     }
 #if defined(MGMEM_MANAGED_TESTING)
-    try { wait_test_gate(pin_gate); } catch (...) { pin->domain->emergency.store(true); return; }
+    try { wait_test_gate(pin_gate); } catch (...) { quarantine(pin->domain, MGMEM_PROVIDER_ERROR); return; }
 #endif
     // The borrow adapter invokes this only after its core borrow_release call
     // has returned. It may still be unwinding its own JNI/registry stack.
@@ -289,15 +332,15 @@ void release_pin(void *context) noexcept {
 // Admission is decided under the domain lock; controller and core calls are
 // always made after releasing it. The guard outlives the complete API call.
 struct BudgetCall {
-    std::shared_ptr<Domain> d;
+    const std::shared_ptr<Domain> &d;
     mgmem_pressure_controller *controller = nullptr;
     mgmem_status status = MGMEM_PROVIDER_ERROR;
     bool admitted = false, direct = false;
-    explicit BudgetCall(std::shared_ptr<Domain> value) : d(std::move(value)) {
+    explicit BudgetCall(const std::shared_ptr<Domain> &value) : d(value) {
         if (!d) { status = MGMEM_STALE_HANDLE; return; }
         std::lock_guard<std::mutex> lock(d->mutex);
-        if (!d->ready || !d->claimed.load()) { status = MGMEM_BUSY; return; }
-        if (d->emergency.load() || d->state == QUARANTINED) return;
+        if (!d->ready || !d->claimed.load(std::memory_order_acquire)) { status = MGMEM_BUSY; return; }
+        if (d->emergency.load(std::memory_order_acquire) || d->state == QUARANTINED) return;
         if (d->state != OPEN) { status = MGMEM_IS_CLOSED; return; }
         if (d->pressure_phase == PRESSURE_ATTACHING || d->pressure_phase == PRESSURE_CLOSING) {
             status = MGMEM_BUSY; return;
@@ -308,37 +351,60 @@ struct BudgetCall {
         ++count; ++d->inflight;
         controller = d->pressure; admitted = true; status = MGMEM_OK;
     }
-    ~BudgetCall() {
+    explicit BudgetCall(const std::shared_ptr<Domain> &&) = delete;
+    BudgetCall(const BudgetCall &) = delete;
+    BudgetCall &operator=(const BudgetCall &) = delete;
+    ~BudgetCall() noexcept {
         if (!admitted) return;
+        bool notify = false;
         try {
             std::lock_guard<std::mutex> lock(d->mutex);
             --(direct ? d->direct_budget_calls : d->pressure_calls); --d->inflight;
-        } catch (...) { d->emergency.store(true); }
-        d->changed.notify_all();
+            notify = (!direct && d->pressure_phase == PRESSURE_CLOSING && d->pressure_calls == 0) ||
+                     (d->state != OPEN && d->inflight == 0 && d->owners == 0 && d->pins == 0);
+        } catch (...) {
+            d->emergency.store(true, std::memory_order_release);
+            notify = true;
+        }
+        if (notify) d->changed.notify_all();
     }
 };
 
 struct PressureCall {
-    std::shared_ptr<Domain> d;
+    const std::shared_ptr<Domain> &d;
     mgmem_pressure_controller *controller = nullptr;
     mgmem_status status = MGMEM_PROVIDER_ERROR;
     bool admitted = false;
-    PressureCall(std::shared_ptr<Domain> value, u64 generation) : d(std::move(value)) {
+    explicit PressureCall(const std::shared_ptr<Domain> &value) noexcept : d(value) {}
+    PressureCall(const std::shared_ptr<Domain> &value, u64 generation) : d(value) {
         if (!d) { status = MGMEM_STALE_HANDLE; return; }
         std::lock_guard<std::mutex> lock(d->mutex);
-        if (d->emergency.load() || d->state == QUARANTINED) return;
+        if (d->emergency.load(std::memory_order_acquire) || d->state == QUARANTINED) return;
         if (generation != d->pressure_generation || d->pressure_phase != PRESSURE_OPEN || d->state != OPEN) {
             status = MGMEM_IS_CLOSED; return;
         }
         if (d->pressure_calls == max_id) { status = MGMEM_OVERFLOW; return; }
         ++d->pressure_calls; admitted = true; controller = d->pressure; status = MGMEM_OK;
     }
-    ~PressureCall() {
+    explicit PressureCall(const std::shared_ptr<Domain> &&) = delete;
+    PressureCall(const std::shared_ptr<Domain> &&, u64) = delete;
+    PressureCall(const PressureCall &) = delete;
+    PressureCall &operator=(const PressureCall &) = delete;
+    void release() noexcept {
         if (!admitted) return;
-        try { std::lock_guard<std::mutex> lock(d->mutex); --d->pressure_calls; }
-        catch (...) { d->emergency.store(true); }
-        d->changed.notify_all();
+        admitted = false;
+        bool notify = false;
+        try {
+            std::lock_guard<std::mutex> lock(d->mutex);
+            --d->pressure_calls;
+            notify = d->pressure_phase == PRESSURE_CLOSING && d->pressure_calls == 0;
+        } catch (...) {
+            d->emergency.store(true, std::memory_order_release);
+            notify = true;
+        }
+        if (notify) d->changed.notify_all();
     }
+    ~PressureCall() noexcept { release(); }
 };
 
 mgmem_status finish_pressure_cleanup(const std::shared_ptr<Domain> &d, bool own_thread) {
@@ -353,34 +419,49 @@ mgmem_status finish_pressure_cleanup(const std::shared_ptr<Domain> &d, bool own_
     if (status == MGMEM_OK) {
         do { status = mgmem_pressure_drain_v2(controller, 1000); } while (status == MGMEM_TIMEOUT);
     }
-    mgmem_pressure_snapshot_v2 final{};
-    if (status == MGMEM_OK) status = mgmem_pressure_snapshot_v2_get(controller, &final, sizeof(final));
-    if (status == MGMEM_OK && (final.struct_size < sizeof(final) || final.version != 2 ||
-            final.state != MGMEM_CLOSED || final.applied_pressure > MGMEM_PRESSURE_CRITICAL ||
-            final.trim_pending != 0 || final.queue_depth != 0 || final.counters_saturated > 1 ||
-            final.effective_budget_bytes > final.manual_budget_bytes)) status = MGMEM_PROVIDER_ERROR;
-    std::array<mgmem_pressure_event_result_v2, managed_pressure_results> results{};
-    const size_t result_count = final.events_accepted < managed_pressure_results ?
-        static_cast<size_t>(final.events_accepted) : managed_pressure_results;
-    const u64 result_first = result_count ? final.events_accepted - result_count + 1 : 0;
-    for (size_t i = 0; status == MGMEM_OK && i < result_count; ++i) {
-        const auto ticket = result_first + i;
-        auto &result = results[i];
-        status = mgmem_pressure_event_result_v2_get(controller, ticket, &result, sizeof(result));
-        if (status == MGMEM_OK && (result.struct_size < sizeof(result) || result.version != 2 ||
-                result.ticket != ticket || result.state < MGMEM_PRESSURE_EVENT_APPLIED ||
-                result.state > MGMEM_PRESSURE_EVENT_EXPIRED ||
-                (result.state == MGMEM_PRESSURE_EVENT_APPLIED && (result.status != MGMEM_OK || !result.apply_sequence)) ||
-                (result.state == MGMEM_PRESSURE_EVENT_FAILED && result.status == MGMEM_OK) ||
-                (result.state == MGMEM_PRESSURE_EVENT_CANCELLED && result.status != MGMEM_IS_CLOSED)))
-            status = MGMEM_PROVIDER_ERROR;
+    // Allocate final snapshot/results before mgmem_pressure_destroy_v2 so any
+    // bad_alloc fails closed before the controller is consumed.
+    auto final_state = std::make_unique<PressureFinalState>();
+    if (status == MGMEM_OK) {
+        status = mgmem_pressure_snapshot_v2_get(controller, &final_state->snapshot, sizeof(final_state->snapshot));
+    }
+    if (status == MGMEM_OK && (final_state->snapshot.struct_size < sizeof(final_state->snapshot) ||
+            final_state->snapshot.version != 2 || final_state->snapshot.state != MGMEM_CLOSED ||
+            final_state->snapshot.applied_pressure > MGMEM_PRESSURE_CRITICAL ||
+            final_state->snapshot.trim_pending != 0 || final_state->snapshot.queue_depth != 0 ||
+            final_state->snapshot.counters_saturated > 1 ||
+            final_state->snapshot.effective_budget_bytes > final_state->snapshot.manual_budget_bytes))
+        status = MGMEM_PROVIDER_ERROR;
+    if (status == MGMEM_OK) {
+        const size_t result_count = final_state->snapshot.events_accepted < managed_pressure_results ?
+            static_cast<size_t>(final_state->snapshot.events_accepted) : managed_pressure_results;
+        const u64 result_first = result_count ? final_state->snapshot.events_accepted - result_count + 1 : 0;
+        final_state->result_first = result_first;
+        final_state->result_count = result_count;
+        if (result_count) {
+            final_state->results = std::make_unique<mgmem_pressure_event_result_v2[]>(result_count);
+        }
+        for (size_t i = 0; status == MGMEM_OK && i < result_count; ++i) {
+            const auto ticket = result_first + i;
+            auto &result = final_state->results[i];
+            status = mgmem_pressure_event_result_v2_get(controller, ticket, &result, sizeof(result));
+            if (status == MGMEM_OK && (result.struct_size < sizeof(result) || result.version != 2 ||
+                    result.ticket != ticket || result.state < MGMEM_PRESSURE_EVENT_APPLIED ||
+                    result.state > MGMEM_PRESSURE_EVENT_EXPIRED ||
+                    (result.state == MGMEM_PRESSURE_EVENT_APPLIED && (result.status != MGMEM_OK || !result.apply_sequence)) ||
+                    (result.state == MGMEM_PRESSURE_EVENT_FAILED && result.status == MGMEM_OK) ||
+                    (result.state == MGMEM_PRESSURE_EVENT_CANCELLED && result.status != MGMEM_IS_CLOSED)))
+                status = MGMEM_PROVIDER_ERROR;
+        }
     }
     if (status == MGMEM_OK) status = mgmem_pressure_destroy_v2(controller);
     if (status != MGMEM_OK) return status;
+    std::unique_ptr<PressureFinalState> previous_final;
     {
         std::lock_guard<std::mutex> lock(d->mutex);
-        d->pressure = nullptr; d->pressure_final = final; d->pressure_final_valid = true;
-        d->pressure_results = results; d->pressure_result_first = result_first; d->pressure_result_count = result_count;
+        d->pressure = nullptr;
+        previous_final = std::move(d->pressure_final);
+        d->pressure_final = std::move(final_state);
         if (own_thread) d->pressure_worker.detach();
         d->pressure_phase = PRESSURE_CLOSED;
         d->pressure_cleanup_owned = false;
@@ -404,39 +485,49 @@ void pressure_close_worker(std::shared_ptr<Domain> d) noexcept {
 
 void close_worker(std::shared_ptr<Domain> d) noexcept {
     struct WorkerSlot { ~WorkerSlot() { registry().workers.fetch_sub(1, std::memory_order_release); } } slot;
+    auto detach_on_abort = [&]() noexcept {
+        try {
+            std::lock_guard<std::mutex> lock(d->mutex);
+            if (d->worker.joinable()) d->worker.detach();
+        } catch (...) {
+            d->emergency.store(true, std::memory_order_release);
+        }
+    };
     try {
         bool own_pressure_cleanup = false;
         {
             std::unique_lock<std::mutex> lock(d->mutex);
             d->changed.wait(lock, [&] { return d->emergency.load() || d->pressure_phase != PRESSURE_ATTACHING; });
-            if (d->emergency.load()) return;
+            if (d->emergency.load()) { lock.unlock(); detach_on_abort(); return; }
             if (d->pressure_phase == PRESSURE_OPEN) d->pressure_phase = PRESSURE_CLOSING;
             if (d->pressure_phase == PRESSURE_CLOSING) {
                 if (!d->pressure_cleanup_owned) { d->pressure_cleanup_owned = true; own_pressure_cleanup = true; }
                 else {
                     d->changed.wait(lock, [&] { return d->emergency.load() || d->pressure_phase == PRESSURE_CLOSED; });
-                    if (d->emergency.load()) return;
+                    if (d->emergency.load()) { lock.unlock(); detach_on_abort(); return; }
                 }
             }
         }
         auto status = own_pressure_cleanup ? finish_pressure_cleanup(d, false) : MGMEM_OK;
         if (status == MGMEM_OK) status = mgmem_domain_begin_close_v1(d->native);
-        if (status != MGMEM_OK) { quarantine(d, status); return; }
+        if (status != MGMEM_OK) { detach_on_abort(); quarantine(d, status); return; }
         {
             std::unique_lock<std::mutex> lock(d->mutex);
             d->changed.wait(lock, [&] {
                 return d->emergency.load(std::memory_order_acquire) ||
                        (d->inflight == 0 && d->owners == 0 && d->pins == 0);
             });
-            if (d->emergency.load(std::memory_order_acquire)) return;
+            if (d->emergency.load(std::memory_order_acquire)) { lock.unlock(); detach_on_abort(); return; }
             d->destroying = true;
         }
         status = mgmem_domain_collect_v1(d->native);
         if (status == MGMEM_OK) status = mgmem_domain_drain_v1(d->native, 0);
-        mgmem_snapshot_v1 final{};
-        if (status == MGMEM_OK) status = mgmem_domain_snapshot_v1(d->native, &final, sizeof(final));
-        if (status == MGMEM_OK && (final.state != MGMEM_CLOSED || final.backing_bytes || final.reserved_bytes ||
-                final.live_bytes || final.retiring_bytes || final.active_allocations || final.active_leases))
+        // Allocate final snapshot storage before mgmem_domain_destroy_v1 so
+        // bad_alloc fails closed before native domain destruction.
+        auto final = std::make_unique<mgmem_snapshot_v1>();
+        if (status == MGMEM_OK) status = mgmem_domain_snapshot_v1(d->native, final.get(), sizeof(*final));
+        if (status == MGMEM_OK && (final->state != MGMEM_CLOSED || final->backing_bytes || final->reserved_bytes ||
+                final->live_bytes || final->retiring_bytes || final->active_allocations || final->active_leases))
             status = MGMEM_PROVIDER_ERROR;
         if (status == MGMEM_OK) {
             status = mgmem_domain_destroy_v1(d->native);
@@ -447,15 +538,16 @@ void close_worker(std::shared_ptr<Domain> d) noexcept {
         if (status != MGMEM_OK) {
             // A failed destroy may already have consumed the pointer. Never
             // retry or inspect it; retain the record as unknown/quarantined.
+            detach_on_abort();
             quarantine(d, status);
             return;
         }
         {
             std::lock_guard<std::mutex> lock(d->mutex);
             d->native = nullptr;
-            d->final_snapshot = final;
-            d->final_valid = true;
+            d->final_snapshot = std::move(final);
             if (d->emergency.load(std::memory_order_acquire)) {
+                try { if (d->worker.joinable()) d->worker.detach(); } catch (...) {}
                 d->state = QUARANTINED;
                 if (d->failure == MGMEM_OK) d->failure = MGMEM_PROVIDER_ERROR;
                 return;
@@ -473,7 +565,7 @@ void close_worker(std::shared_ptr<Domain> d) noexcept {
             d->state = CLOSED;
         }
         d->changed.notify_all();
-    } catch (...) { quarantine(d, MGMEM_PROVIDER_ERROR); }
+    } catch (...) { detach_on_abort(); quarantine(d, MGMEM_PROVIDER_ERROR); }
 }
 
 jlong failed(mgmem_status status) { return -static_cast<jlong>(status == MGMEM_OK ? MGMEM_PROVIDER_ERROR : status); }
@@ -483,7 +575,8 @@ jlong signed_value(u64 value) { return value <= max_id ? static_cast<jlong>(valu
 #define JNI_NAME(method) Java_io_github_jichuo1_meguviz_memory_android_ManagedMemoryDomain_##method
 
 extern "C" JNIEXPORT jlong JNICALL JNI_NAME(nativeCreate)(JNIEnv *env, jclass, jboolean arena, jlong budget, jlong chunk) {
-    if (budget <= 0 || (arena && chunk <= 0)) return failed(MGMEM_INVALID_ARGUMENT);
+    if (budget <= 0 || chunk < 0 || (arena && chunk <= 0) || (!arena && chunk != 0))
+        return failed(MGMEM_INVALID_ARGUMENT);
     std::shared_ptr<Domain> d;
     u64 id = 0;
     try {
@@ -499,6 +592,7 @@ extern "C" JNIEXPORT jlong JNICALL JNI_NAME(nativeCreate)(JNIEnv *env, jclass, j
         const mgmem_domain_options_v1 options{sizeof(options), MGMEM_ABI_MAJOR, MGMEM_ABI_MINOR, 0,
             arena ? MGMEM_ARENA : MGMEM_SYSTEM, 0, static_cast<u64>(budget), static_cast<u64>(chunk), nullptr};
         auto status = mgmem_domain_create_v1(&options, &d->native);
+        if (status == MGMEM_OK && !d->native) status = MGMEM_PROVIDER_ERROR;
         if (status != MGMEM_OK) {
             if (status == MGMEM_PROVIDER_ERROR || d->native) quarantine(d, status);
             else erase_domain(id, d);
@@ -573,24 +667,31 @@ extern "C" JNIEXPORT jlong JNICALL JNI_NAME(nativeAllocate)(JNIEnv *env, jclass,
             return failed(status);
         }
         owner->live = true;
-        { std::lock_guard<std::mutex> lock(d->mutex); ++d->owners; }
         mgmem_borrow_v1 init{};
         status = mgmem_borrow_acquire_v1(d->native, owner->handle, 0, static_cast<u64>(bytes), MGMEM_WRITE, &init);
         if (status == MGMEM_PROVIDER_ERROR) { quarantine(d, status); return failed(status); }
         if (status == MGMEM_OK) {
+            if (!init.data || init.length != static_cast<u64>(bytes)) {
+                quarantine(d, MGMEM_PROVIDER_ERROR);
+                return failed(MGMEM_PROVIDER_ERROR);
+            }
             std::memset(init.data, 0, static_cast<size_t>(bytes));
             status = mgmem_borrow_release_v1(d->native, init.lease);
             if (status != MGMEM_OK) { quarantine(d, status); return failed(status); }
         }
-        bool closing = false;
-        { std::lock_guard<std::mutex> lock(d->mutex); closing = d->state != OPEN || d->emergency.load(); }
+        bool closing = false, quarantined = false;
+        {
+            std::lock_guard<std::mutex> lock(d->mutex);
+            quarantined = d->emergency.load(std::memory_order_acquire) || d->state == QUARANTINED;
+            closing = quarantined || d->state != OPEN;
+            if (status == MGMEM_OK && !closing) ++d->owners;
+        }
         if (status != MGMEM_OK || closing) {
             const auto released = mgmem_release_v1(d->native, owner->handle);
             if (released != MGMEM_OK) { quarantine(d, released); return failed(released); }
             owner->live = false;
-            { std::lock_guard<std::mutex> lock(d->mutex); --d->owners; }
             erase_owner(id, owner);
-            return failed(status == MGMEM_OK ? MGMEM_IS_CLOSED : status);
+            return failed(status != MGMEM_OK ? status : quarantined ? MGMEM_PROVIDER_ERROR : MGMEM_IS_CLOSED);
         }
 #if defined(MGMEM_MANAGED_TESTING)
         wait_test_gate(publish_gate);
@@ -648,12 +749,12 @@ extern "C" JNIEXPORT jlong JNICALL JNI_NAME(nativeAttachPressure)(JNIEnv *, jcla
 #if defined(MGMEM_MANAGED_TESTING)
         wait_test_gate(pressure_attach_gate);
 #endif
-        pin = new LeasePin(d);
         if (!reserve(registry().pins, max_pins)) {
-            delete pin; pin = nullptr;
             { std::lock_guard<std::mutex> lock(d->mutex); d->pressure_phase = PRESSURE_NONE; }
             d->changed.notify_all(); return failed(managed_pin_limit);
         }
+        try { pin = new LeasePin(d); }
+        catch (...) { registry().pins.fetch_sub(1, std::memory_order_release); throw; }
         { std::lock_guard<std::mutex> lock(d->mutex); ++d->pins; }
         const mgmem_domain_lifetime_v1 lifetime{sizeof(lifetime), 1, pin, retain_pin, release_pin};
         const mgmem_pressure_options_v2 options{sizeof(options), 2, static_cast<u64>(moderate),
@@ -669,18 +770,33 @@ extern "C" JNIEXPORT jlong JNICALL JNI_NAME(nativeAttachPressure)(JNIEnv *, jcla
         }
         if (!retained) drop_pin(pin);
         drop_pin(pin); pin = nullptr;
-        bool closing = false;
+        bool closing = false, quarantined = false;
+        std::unique_ptr<PressureFinalState> stale_final;
         {
             std::lock_guard<std::mutex> lock(d->mutex);
             if (status == MGMEM_OK) {
                 d->pressure = controller;
-                d->pressure_final_valid = false;
-                closing = d->state != OPEN || d->emergency.load();
+                stale_final = std::move(d->pressure_final);
+                quarantined = d->emergency.load(std::memory_order_acquire) || d->state == QUARANTINED;
+                closing = quarantined || d->state != OPEN;
                 d->pressure_phase = closing ? PRESSURE_CLOSING : PRESSURE_OPEN;
             } else d->pressure_phase = PRESSURE_NONE;
         }
         d->changed.notify_all();
-        return status != MGMEM_OK ? failed(status) : closing ? failed(MGMEM_IS_CLOSED) : static_cast<jlong>(generation);
+        return status != MGMEM_OK ? failed(status) :
+            quarantined ? failed(MGMEM_PROVIDER_ERROR) :
+            closing ? failed(MGMEM_IS_CLOSED) : static_cast<jlong>(generation);
+    } catch (const std::bad_alloc &) {
+        if (entered || pin) {
+            quarantine(d, MGMEM_OUT_OF_MEMORY);
+            return failed(MGMEM_PROVIDER_ERROR);
+        }
+        if (attaching && d) {
+            try { std::lock_guard<std::mutex> lock(d->mutex); d->pressure_phase = PRESSURE_NONE; }
+            catch (...) { quarantine(d, MGMEM_PROVIDER_ERROR); return failed(MGMEM_PROVIDER_ERROR); }
+            d->changed.notify_all();
+        }
+        return failed(MGMEM_OUT_OF_MEMORY);
     } catch (...) {
         if (entered || pin) quarantine(d, MGMEM_PROVIDER_ERROR);
         else if (attaching && d) {
@@ -693,6 +809,7 @@ extern "C" JNIEXPORT jlong JNICALL JNI_NAME(nativeAttachPressure)(JNIEnv *, jcla
 }
 
 extern "C" JNIEXPORT jlong JNICALL JNI_NAME(nativePressureSubmit)(JNIEnv *env, jclass, jlong id, jlong generation, jint level) {
+    if (generation <= 0) return failed(MGMEM_INVALID_ARGUMENT);
     std::shared_ptr<Domain> d;
     try {
         u64 ticket = 0;
@@ -715,52 +832,76 @@ extern "C" JNIEXPORT jlong JNICALL JNI_NAME(nativePressureSubmit)(JNIEnv *env, j
 }
 
 extern "C" JNIEXPORT jlongArray JNICALL JNI_NAME(nativePressureResult)(JNIEnv *env, jclass, jlong id, jlong generation, jlong ticket) {
-    if (ticket <= 0) return nullptr;
+    if (generation <= 0 || ticket <= 0) return nullptr;
     std::shared_ptr<Domain> d;
     try {
         mgmem_pressure_event_result_v2 result{};
         d = domain_for(id); if (!d) return nullptr;
         bool final = false;
+        PressureCall call(d);
         {
             std::lock_guard<std::mutex> lock(d->mutex);
+            if (d->emergency.load(std::memory_order_acquire) || d->state == QUARANTINED) return nullptr;
             if (d->pressure_generation != static_cast<u64>(generation)) return nullptr;
-            if (d->pressure_phase == PRESSURE_CLOSED && d->pressure_final_valid) {
+            if (d->pressure_phase == PRESSURE_CLOSED && d->pressure_final) {
+                const auto &pf = *d->pressure_final;
                 const auto value = static_cast<u64>(ticket);
-                if (value > d->pressure_final.events_accepted) return nullptr;
-                if (value < d->pressure_result_first) {
+                if (value > pf.snapshot.events_accepted) return nullptr;
+                if (value < pf.result_first) {
                     result = {sizeof(result), 2, MGMEM_PRESSURE_EVENT_EXPIRED, MGMEM_OK, value, 0};
                 } else {
-                    const u64 index = value - d->pressure_result_first;
-                    if (index >= d->pressure_result_count) return nullptr;
-                    result = d->pressure_results[static_cast<size_t>(index)];
+                    const u64 index = value - pf.result_first;
+                    if (index >= pf.result_count) return nullptr;
+                    result = pf.results[static_cast<size_t>(index)];
                 }
                 final = true;
+            } else {
+                if (d->pressure_phase != PRESSURE_OPEN || d->state != OPEN || d->pressure_calls == max_id)
+                    return nullptr;
+                ++d->pressure_calls;
+                call.controller = d->pressure;
+                call.admitted = true;
             }
         }
         if (!final) {
-            PressureCall call(d, static_cast<u64>(generation)); if (!call.admitted) return nullptr;
             const auto status = mgmem_pressure_event_result_v2_get(call.controller, static_cast<u64>(ticket), &result, sizeof(result));
+            call.release();
             if (status != MGMEM_OK) { if (status == MGMEM_PROVIDER_ERROR) quarantine(d, status); return nullptr; }
         }
         jlong values[]{result.state, result.status, signed_value(result.ticket), signed_value(result.apply_sequence)};
-        jlongArray array = env->NewLongArray(4); if (array) env->SetLongArrayRegion(array, 0, 4, values); return array;
+        jlongArray array = env->NewLongArray(4);
+        if (!array || env->ExceptionCheck()) return nullptr;
+        env->SetLongArrayRegion(array, 0, 4, values);
+        return env->ExceptionCheck() ? nullptr : array;
     } catch (...) { quarantine(d, MGMEM_PROVIDER_ERROR); return nullptr; }
 }
 
 extern "C" JNIEXPORT jlongArray JNICALL JNI_NAME(nativePressureSnapshot)(JNIEnv *env, jclass, jlong id, jlong generation) {
+    if (generation <= 0) return nullptr;
     std::shared_ptr<Domain> d;
     try {
         d = domain_for(id); if (!d) return nullptr;
         mgmem_pressure_snapshot_v2 snap{};
         bool final = false;
+        PressureCall call(d);
         {
             std::lock_guard<std::mutex> lock(d->mutex);
+            if (d->emergency.load(std::memory_order_acquire) || d->state == QUARANTINED) return nullptr;
             if (d->pressure_generation != static_cast<u64>(generation)) return nullptr;
-            if (d->pressure_phase == PRESSURE_CLOSED && d->pressure_final_valid) { snap = d->pressure_final; final = true; }
+            if (d->pressure_phase == PRESSURE_CLOSED && d->pressure_final) {
+                snap = d->pressure_final->snapshot;
+                final = true;
+            } else {
+                if (d->pressure_phase != PRESSURE_OPEN || d->state != OPEN || d->pressure_calls == max_id)
+                    return nullptr;
+                ++d->pressure_calls;
+                call.controller = d->pressure;
+                call.admitted = true;
+            }
         }
         if (!final) {
-            PressureCall call(d, static_cast<u64>(generation)); if (!call.admitted) return nullptr;
             auto status = mgmem_pressure_snapshot_v2_get(call.controller, &snap, sizeof(snap));
+            call.release();
             if (status != MGMEM_OK) { if (status == MGMEM_PROVIDER_ERROR) quarantine(d, status); return nullptr; }
         }
         jlong values[]{snap.state,snap.applied_pressure,snap.trim_pending,snap.last_trim_status,snap.queue_depth,
@@ -769,11 +910,15 @@ extern "C" JNIEXPORT jlongArray JNICALL JNI_NAME(nativePressureSnapshot)(JNIEnv 
             signed_value(snap.events_failed),signed_value(snap.events_cancelled),signed_value(snap.events_busy),
             signed_value(snap.trim_attempts),signed_value(snap.trim_successes),signed_value(snap.trim_busy),signed_value(snap.trim_failures),
             signed_value(snap.events_critical_busy),signed_value(snap.results_evicted)};
-        jlongArray array = env->NewLongArray(20); if (array) env->SetLongArrayRegion(array, 0, 20, values); return array;
+        jlongArray array = env->NewLongArray(20);
+        if (!array || env->ExceptionCheck()) return nullptr;
+        env->SetLongArrayRegion(array, 0, 20, values);
+        return env->ExceptionCheck() ? nullptr : array;
     } catch (...) { quarantine(d, MGMEM_PROVIDER_ERROR); return nullptr; }
 }
 
 extern "C" JNIEXPORT jint JNICALL JNI_NAME(nativePressureState)(JNIEnv *, jclass, jlong id, jlong generation) {
+    if (generation <= 0) return CLOSED;
     try {
         auto d = domain_for(id); if (!d) return CLOSED;
         std::lock_guard<std::mutex> lock(d->mutex);
@@ -784,6 +929,7 @@ extern "C" JNIEXPORT jint JNICALL JNI_NAME(nativePressureState)(JNIEnv *, jclass
 }
 
 extern "C" JNIEXPORT jint JNICALL JNI_NAME(nativePressureBeginClose)(JNIEnv *, jclass, jlong id, jlong generation) {
+    if (generation <= 0) return MGMEM_INVALID_ARGUMENT;
     std::shared_ptr<Domain> d;
     try {
         d = domain_for(id); if (!d) return MGMEM_OK;
@@ -816,34 +962,36 @@ extern "C" JNIEXPORT jlong JNICALL JNI_NAME(nativeBorrow)(JNIEnv *env, jclass, j
     LeasePin *pin = nullptr;
     try {
         owner = owner_for(id); if (!owner) return failed(MGMEM_STALE_HANDLE);
-        d = owner->domain; Operation op(d, false); if (!op.admitted) return failed(op.status);
+        d = owner->domain;
+        Operation op(d, static_cast<u64>(offset), static_cast<u64>(bytes), owner->bytes);
+        if (!op.admitted) return failed(op.status);
 #if defined(MGMEM_MANAGED_TESTING)
         wait_test_gate(borrow_gate);
 #else
         (void)env;
 #endif
-        if (static_cast<u64>(offset) > owner->bytes || static_cast<u64>(bytes) > owner->bytes - static_cast<u64>(offset))
-            return failed(MGMEM_INVALID_ARGUMENT);
         pin = new LeasePin(d);
-        auto &r = registry();
-        if (!reserve(r.pins, max_pins)) { delete pin; return failed(managed_pin_limit); }
-        {
-            std::lock_guard<std::mutex> lock(d->mutex);
-            ++d->pins;
-        }
+        op.rollback_pin = false;
         const mgmem_domain_lifetime_v1 lifetime{sizeof(lifetime), 1, pin, retain_pin, release_pin};
         u64 registration = 0;
-        mgmem_status status;
+        mgmem_handle_v1 handle{};
+        bool live_owner = false;
         {
             std::lock_guard<std::mutex> lock(owner->mutex);
-            status = !owner->ready || !owner->live ? MGMEM_STALE_HANDLE :
-#if defined(MGMEM_MANAGED_TESTING)
-                fail_registration_unknown.exchange(false) ? MGMEM_PROVIDER_ERROR :
-#endif
-                mgmem_android_borrow_register_v1(d->native, &lifetime, owner->handle,
-                    static_cast<u64>(offset), static_cast<u64>(bytes), writable ? MGMEM_WRITE : MGMEM_READ,
-                    MGMEM_ANDROID_BORROW_INITIALIZED, &registration);
+            live_owner = owner->ready && owner->live;
+            if (live_owner) handle = owner->handle;
         }
+        // Release owner->mutex before calling into the borrow adapter/core so
+        // concurrent read borrows on the same allocation do not serialize.
+        // Operation op keeps d->native alive and core monotonic handles safely
+        // return MGMEM_STALE_HANDLE if nativeRelease races ahead.
+        const mgmem_status status = !live_owner ? MGMEM_STALE_HANDLE :
+#if defined(MGMEM_MANAGED_TESTING)
+            fail_registration_unknown.exchange(false) ? MGMEM_PROVIDER_ERROR :
+#endif
+            mgmem_android_borrow_register_v1(d->native, &lifetime, handle,
+                static_cast<u64>(offset), static_cast<u64>(bytes), writable ? MGMEM_WRITE : MGMEM_READ,
+                MGMEM_ANDROID_BORROW_INITIALIZED, &registration);
         const bool retained = pin->retained.load(std::memory_order_acquire);
         const bool released = pin->released.load(std::memory_order_acquire);
         if (status == MGMEM_PROVIDER_ERROR || (released && !retained) ||
@@ -906,14 +1054,14 @@ extern "C" JNIEXPORT jlong JNICALL JNI_NAME(nativeGuardEnter)(JNIEnv *env, jclas
         mgmem_status status = MGMEM_OK;
         {
             std::lock_guard<std::mutex> lock(d->mutex);
-            if (!d->ready || !d->claimed.load()) status = MGMEM_BUSY;
-            else if (d->emergency.load() || d->state == QUARANTINED) status = MGMEM_PROVIDER_ERROR;
+            if (!d->ready || !d->claimed.load(std::memory_order_acquire)) status = MGMEM_BUSY;
+            else if (d->emergency.load(std::memory_order_acquire) || d->state == QUARANTINED) status = MGMEM_PROVIDER_ERROR;
             else if (d->state == CLOSED || d->destroying) status = MGMEM_IS_CLOSED;
             else if (d->inflight == std::numeric_limits<u64>::max()) status = MGMEM_OVERFLOW;
             else { ++d->inflight; counted = true; }
         }
         if (status != MGMEM_OK) { erase_guard(guard_id, guard); return failed(status); }
-        { std::lock_guard<std::mutex> lock(guard->mutex); guard->ready = true; guard->live = true; }
+        guard->state.store(1, std::memory_order_release);
 #if defined(MGMEM_MANAGED_TESTING)
         if (throw_after_guard.exchange(false)) test_pending_exception(env, true);
 #endif
@@ -938,11 +1086,10 @@ extern "C" JNIEXPORT jint JNICALL JNI_NAME(nativeGuardExit)(JNIEnv *env, jclass,
     try {
         guard = guard_for(id); if (!guard) return MGMEM_STALE_HANDLE;
         d = guard->domain;
-        {
-            std::lock_guard<std::mutex> lock(guard->mutex);
-            if (!guard->ready || !guard->live) return MGMEM_STALE_HANDLE;
-            guard->live = false;
-        }
+        uint8_t expected = 1;
+        if (!guard->state.compare_exchange_strong(expected, 2,
+                std::memory_order_acq_rel, std::memory_order_acquire))
+            return MGMEM_STALE_HANDLE;
 #if defined(MGMEM_MANAGED_TESTING)
         if (fail_guard_before_quarantine.exchange(false)) return MGMEM_PROVIDER_ERROR;
 #endif
@@ -954,19 +1101,23 @@ extern "C" JNIEXPORT jint JNICALL JNI_NAME(nativeGuardExit)(JNIEnv *env, jclass,
         if (fail_guard_exit.exchange(false)) { quarantine(d, MGMEM_PROVIDER_ERROR); return MGMEM_PROVIDER_ERROR; }
 #endif
         erase_guard(static_cast<u64>(id), guard);
-        bool underflow = false;
+        bool underflow = false, notify = false;
         {
             std::lock_guard<std::mutex> domain_lock(d->mutex);
 #if defined(MGMEM_MANAGED_TESTING)
             if (force_guard_underflow.exchange(false)) d->inflight = 0;
 #endif
             if (d->inflight == 0) {
-                d->emergency.store(true); d->state = QUARANTINED;
+                d->emergency.store(true, std::memory_order_release); d->state = QUARANTINED;
                 if (d->failure == MGMEM_OK) d->failure = MGMEM_PROVIDER_ERROR;
                 underflow = true;
-            } else --d->inflight;
+                notify = true;
+            } else {
+                --d->inflight;
+                notify = d->state != OPEN && d->inflight == 0 && d->owners == 0 && d->pins == 0;
+            }
         }
-        d->changed.notify_all();
+        if (notify) d->changed.notify_all();
 #if defined(MGMEM_MANAGED_TESTING)
         wait_test_gate(guard_post_exit_gate);
         if (checked_after_guard_exit.exchange(false)) test_pending_exception(env, true);
@@ -983,15 +1134,20 @@ extern "C" JNIEXPORT jint JNICALL JNI_NAME(nativeRelease)(JNIEnv *env, jclass, j
     try {
         owner = owner_for(id); if (!owner) return MGMEM_STALE_HANDLE;
         d = owner->domain; Operation op(d, true); if (!op.admitted) return op.status;
+        mgmem_handle_v1 handle{};
         {
             std::lock_guard<std::mutex> lock(owner->mutex);
             if (!owner->ready || !owner->live) return MGMEM_STALE_HANDLE;
-            const auto status = mgmem_release_v1(d->native, owner->handle);
-            if (status != MGMEM_OK) { quarantine(d, status); return status; }
             owner->live = false;
+            handle = owner->handle;
         }
-        { std::lock_guard<std::mutex> lock(d->mutex); --d->owners; }
+        // Release owner->mutex before calling core release (which may free/deallocate).
+        // Any failed release consumes the handle and quarantines the domain.
+        const auto status = mgmem_release_v1(d->native, handle);
+        if (status != MGMEM_OK) { quarantine(d, status); return status; }
         erase_owner(static_cast<u64>(id), owner);
+        // Decrement d->owners together with d->inflight in ~Operation() under one lock.
+        op.release_owner = true;
 #if defined(MGMEM_MANAGED_TESTING)
         if (checked_after_release.exchange(false)) test_pending_exception(env, true);
 #else
@@ -1088,22 +1244,41 @@ extern "C" JNIEXPORT jlongArray JNICALL JNI_NAME(nativeSnapshot)(JNIEnv *env, jc
         d = domain_for(id); if (!d) return nullptr;
         mgmem_snapshot_v1 snap{};
         State state;
+        struct SnapshotInflight {
+            const std::shared_ptr<Domain> &domain;
+            bool active = false;
+            void release() noexcept {
+                if (!active) return;
+                active = false;
+                bool notify = false;
+                try {
+                    std::lock_guard<std::mutex> lock(domain->mutex);
+                    --domain->inflight;
+                    notify = domain->state != OPEN && domain->inflight == 0 && domain->owners == 0 && domain->pins == 0;
+                } catch (...) {
+                    domain->emergency.store(true, std::memory_order_release);
+                    notify = true;
+                }
+                if (notify) domain->changed.notify_all();
+            }
+            ~SnapshotInflight() noexcept { release(); }
+        } inflight{d, false};
         {
             std::lock_guard<std::mutex> lock(d->mutex);
-        if (!d->ready || !d->claimed.load(std::memory_order_acquire) || d->emergency.load() || d->state == QUARANTINED) return nullptr;
+            if (!d->ready || !d->claimed.load(std::memory_order_acquire) || d->emergency.load(std::memory_order_acquire) || d->state == QUARANTINED) return nullptr;
             state = d->state;
             if (state == CLOSED) {
-                if (!d->final_valid) return nullptr;
-                snap = d->final_snapshot;
+                if (!d->final_snapshot) return nullptr;
+                snap = *d->final_snapshot;
             } else {
                 if (d->destroying || d->inflight == std::numeric_limits<u64>::max()) return nullptr;
                 ++d->inflight;
+                inflight.active = true;
             }
         }
         if (state != CLOSED) {
             const auto status = mgmem_domain_snapshot_v1(d->native, &snap, sizeof(snap));
-            { std::lock_guard<std::mutex> lock(d->mutex); --d->inflight; }
-            d->changed.notify_all();
+            inflight.release();
             if (status != MGMEM_OK) { if (status == MGMEM_PROVIDER_ERROR) quarantine(d, status); return nullptr; }
         }
         const jlong values[] = {static_cast<jlong>(state), static_cast<jlong>(snap.state),

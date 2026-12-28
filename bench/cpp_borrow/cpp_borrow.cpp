@@ -13,9 +13,11 @@
 #include <mgmem/memory.hpp>
 
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <thread>
 #include <vector>
 
@@ -26,12 +28,26 @@ static const char *arg_value(int argc, char **argv, const char *name, const char
     return fallback;
 }
 
+static long long parse_positive(const char *text, long long limit) {
+    CHECK(text && *text);
+    unsigned long long value = 0;
+    const unsigned long long cap = static_cast<unsigned long long>(limit);
+    for (const char *p = text; *p; ++p) {
+        CHECK(*p >= '0' && *p <= '9');
+        const unsigned digit = static_cast<unsigned>(*p - '0');
+        CHECK(value <= (cap - digit) / 10);
+        value = value * 10 + digit;
+    }
+    CHECK(value >= 1);
+    return static_cast<long long>(value);
+}
+
 int main(int argc, char **argv) {
     const bool cpp = !std::strcmp(arg_value(argc, argv, "--api", "c"), "cpp");
     const bool shared = !std::strcmp(arg_value(argc, argv, "--sharing", "shared"), "shared");
-    const int threads = std::atoi(arg_value(argc, argv, "--threads", "1"));
-    const long long iterations = std::atoll(arg_value(argc, argv, "--iterations", "200000"));
-    CHECK(threads >= 1 && iterations > 0);
+    const int threads = static_cast<int>(parse_positive(arg_value(argc, argv, "--threads", "1"), std::numeric_limits<int>::max()));
+    const long long iterations = parse_positive(arg_value(argc, argv, "--iterations", "200000"), std::numeric_limits<long long>::max());
+    CHECK(threads >= 1 && iterations >= threads);
     constexpr int kOwnersPerThread = 64;
 
     auto make_domain = [] {
@@ -42,9 +58,6 @@ int main(int argc, char **argv) {
     struct Prepared {
         mgmem::domain domain;
         std::vector<mgmem::owned_allocation> owners;
-        std::vector<mgmem_handle_v1> handles; // C view of the same owners is not
-        // exported by the wrapper; C mode therefore uses its own allocations.
-        mgmem_domain *native = nullptr;
     };
     auto prepare_cpp = [&](mgmem::domain domain) {
         Prepared p; p.domain = std::move(domain);
@@ -114,7 +127,6 @@ int main(int argc, char **argv) {
             }
         }
         const auto started = std::chrono::steady_clock::now();
-        if (!timed) { /* warmup uses same path with fewer iterations */ }
         for (int t = 0; t < threads; ++t) {
             workers.emplace_back([&, t] {
                 const long long n = timed ? per_thread : per_thread / 10;

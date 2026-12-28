@@ -191,6 +191,17 @@ static void check_unpack_calls(unsigned char *data) {
     CHECK(alignment == 4 && !row_length && texture == 77 && !std::memcmp(pixels, data, 64));
     CHECK(mgmem_upload_platform_cleanup(p, &detail) == MGMEM_OK);
     mgmem_upload_platform_discard(p);
+
+    // Invalid driver unpack alignment must fail closed without bitmask underflow.
+    alignment = 0;
+    p = open();
+    detail = 77;
+    CHECK(mgmem_upload_platform_write(p, view(data), 16, &detail) == MGMEM_PROVIDER_ERROR && detail == 0);
+    alignment = 3;
+    detail = 77;
+    CHECK(mgmem_upload_platform_write(p, view(data), 16, &detail) == MGMEM_PROVIDER_ERROR && detail == 0);
+    mgmem_upload_platform_discard(p);
+    alignment = 4;
 }
 int main(int argc, char **argv) {
     CHECK(argc == 2);

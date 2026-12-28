@@ -11,7 +11,13 @@
 using ImportRead = mgmem_status (*)(mgmem_domain *, MgcLease *, uint64_t,
     mgmem_compute_unmap_error_v1, void *, mgmem_handle_v1 *, int32_t *);
 
-mgmem_status mgmem_media_import_read_impl(
+#if defined(__GNUC__)
+#define MGMEM_MEDIA_BRIDGE_INTERNAL __attribute__((visibility("hidden")))
+#else
+#define MGMEM_MEDIA_BRIDGE_INTERNAL
+#endif
+
+MGMEM_MEDIA_BRIDGE_INTERNAL mgmem_status mgmem_media_import_read_impl(
     mgmem_domain *, MgmFrame *, uint64_t, mgmem_compute_unmap_error_v1,
     void *, mgmem_handle_v1 *, int32_t *, ImportRead);
 

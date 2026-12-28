@@ -11,6 +11,7 @@
 #include "trace_sha256.hpp"
 #include <mgmem/mgmem.h>
 #include <cstdlib>
+#include <limits>
 #include <ostream>
 #include <stdexcept>
 #if defined(_WIN32)
@@ -54,7 +55,7 @@ const char *Recorder::failure_name() const noexcept {
     return "SCOPE_INVALID";
 }
 void Recorder::enter(const void *base, uint64_t size) {
-    if (active || entered_ || !base || !size) {
+    if (active || entered_ || !base || !size || size > std::numeric_limits<std::size_t>::max()) {
         fail(Failure::SCOPE_INVALID); throw std::runtime_error("trace_scope_invalid");
     }
     try {

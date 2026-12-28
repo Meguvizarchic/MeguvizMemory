@@ -242,10 +242,12 @@ if(ANDROID AND CMAKE_SYSTEM_NAME STREQUAL "Android" AND EXISTS "${_mgmem_jni_abi
     if(_mgmem_elf_ok)
       get_target_property(_mgmem_existing_jni_kind MeguvizMemory::android_jni TYPE)
       get_target_property(_mgmem_existing_jni_links MeguvizMemory::android_jni INTERFACE_LINK_LIBRARIES)
+      _MeguvizMemory_legacy_links_empty(MeguvizMemory::android_jni _mgmem_jni_legacy_empty)
       _MeguvizMemory_locations_match(MeguvizMemory::android_jni "${_mgmem_jni_binary}" _mgmem_jni_locations_ok)
       if(NOT _mgmem_jni_locations_ok OR
           NOT _mgmem_existing_jni_kind STREQUAL "SHARED_LIBRARY" OR
-          NOT _mgmem_existing_jni_links STREQUAL "MeguvizMemory::mgmem")
+          NOT _mgmem_existing_jni_links STREQUAL "MeguvizMemory::mgmem" OR
+          NOT _mgmem_jni_legacy_empty)
         set(_mgmem_elf_ok FALSE)
       endif()
     endif()
@@ -288,5 +290,6 @@ unset(_mgmem_header_type)
 unset(_mgmem_header_machine)
 unset(_mgmem_existing_jni_kind)
 unset(_mgmem_existing_jni_links)
+unset(_mgmem_jni_legacy_empty)
 unset(_mgmem_jni_locations_ok)
 check_required_components(MeguvizMemory)

@@ -30,6 +30,9 @@ void before_detach(std::thread *worker);
 namespace {
 using u64 = uint64_t;
 constexpr u64 max_id = static_cast<u64>(std::numeric_limits<jlong>::max());
+constexpr size_t max_bridges = 1024;
+constexpr size_t max_probes = 65536;
+constexpr unsigned max_reapers = 32;
 constexpr unsigned close_open=0,close_starting=1,close_admitted=2;
 struct Holder {
     mgmem_domain *domain = nullptr;
@@ -93,22 +96,46 @@ struct Probe {
         holder->probe_changed.notify_all();
     }
 };
-std::mutex registry_mutex;
-std::map<u64,std::shared_ptr<Bridge>> bridges;
-std::map<u64,std::shared_ptr<Probe>> probes;
-u64 next_bridge=1,next_probe=1;
+struct PressureRegistry {
+    std::mutex mutex;
+    std::map<u64,std::shared_ptr<Bridge>> bridges;
+    std::map<u64,std::shared_ptr<Probe>> probes;
+    u64 next_bridge=1,next_probe=1;
+    std::atomic<unsigned> active_reapers{0};
+};
+// Registry and quarantined records deliberately survive until process exit so
+// detached reaper threads never touch destroyed static synchronization objects.
+PressureRegistry &pressure_registry() {
+    static PressureRegistry *value = new PressureRegistry;
+    return *value;
+}
+bool reserve_reaper() noexcept {
+    auto &counter = pressure_registry().active_reapers;
+    auto current = counter.load(std::memory_order_relaxed);
+    while (current < max_reapers) {
+        if (counter.compare_exchange_weak(current, current + 1,
+                std::memory_order_acq_rel, std::memory_order_relaxed)) return true;
+    }
+    return false;
+}
 std::shared_ptr<Bridge> bridge(u64 id) {
-    std::lock_guard<std::mutex> lock(registry_mutex);
-    const auto found=bridges.find(id);return found==bridges.end() || !found->second->ready.load()?nullptr:found->second;
+    auto &r = pressure_registry();
+    std::lock_guard<std::mutex> lock(r.mutex);
+    const auto found=r.bridges.find(id);
+    return found==r.bridges.end() || !found->second->ready.load(std::memory_order_acquire)?nullptr:found->second;
 }
 std::shared_ptr<Probe> probe(u64 id) {
-    std::lock_guard<std::mutex> lock(registry_mutex);
-    const auto found=probes.find(id);return found==probes.end()?nullptr:found->second;
+    auto &r = pressure_registry();
+    std::lock_guard<std::mutex> lock(r.mutex);
+    const auto found=r.probes.find(id);return found==r.probes.end()?nullptr:found->second;
 }
 void fail(JNIEnv *env,const char *message) {
     if (env->ExceptionCheck()) return;
     jclass type=env->FindClass("java/lang/IllegalStateException");
-    if (type && !env->ExceptionCheck()) env->ThrowNew(type,message);
+    if (type) {
+        if (!env->ExceptionCheck()) env->ThrowNew(type,message);
+        env->DeleteLocalRef(type);
+    }
 }
 void snapshot_values(const std::shared_ptr<Bridge> &state,const mgmem_pressure_snapshot_v1 &observed,jlong *values) {
     const auto &d=observed.domain;
@@ -177,7 +204,11 @@ void publish_closed(u64 id,const std::shared_ptr<Bridge> &state,JNIEnv *supplied
     }
     // Failed attachment/Java delivery keeps all pins and releases the claim for
     // retry. A reported cleanup error is quarantined, never republished/freed.
-    if(published && status==MGMEM_OK) {std::lock_guard<std::mutex> lock(registry_mutex);bridges.erase(id);}
+    if(published && status==MGMEM_OK) {
+        auto &r = pressure_registry();
+        std::lock_guard<std::mutex> lock(r.mutex);
+        r.bridges.erase(id);
+    }
 }
 void reap(u64 id,const std::shared_ptr<Bridge> &state) noexcept {
     mgmem_pressure_controller *control=nullptr;
@@ -189,7 +220,7 @@ void reap(u64 id,const std::shared_ptr<Bridge> &state) noexcept {
         const auto observed=mgmem_pressure_snapshot_v1_get(control,&last,sizeof(last));
         if (observed!=MGMEM_OK) result=observed;
         else if (last.state!=MGMEM_CLOSED || last.domain.struct_size<sizeof(mgmem_snapshot_v1) ||
-                 last.domain.abi_major!=MGMEM_ABI_MAJOR || last.domain.abi_minor>MGMEM_ABI_MINOR ||
+                 last.domain.abi_major!=MGMEM_ABI_MAJOR ||
                  last.domain.state>MGMEM_CLOSED) result=MGMEM_PROVIDER_ERROR;
         else {
             {
@@ -227,15 +258,25 @@ void reap(u64 id,const std::shared_ptr<Bridge> &state) noexcept {
             {
                 std::lock_guard<std::mutex> lock(state->mutex);
                 result=mgmem_domain_snapshot_v1(domain,&state->final_snapshot.domain,sizeof(state->final_snapshot.domain));
-                if(result==MGMEM_OK)state->owned->domain=nullptr;
-                else state->final_snapshot_available=false;
+                if(result==MGMEM_OK) {
+                    state->owned->domain=nullptr;
+                    state->final_snapshot.over_budget_bytes=0;
+                } else {
+                    state->final_snapshot_available=false;
+                }
             }
             if (result==MGMEM_OK) {
                 result=mgmem_domain_destroy_v1(domain);
-                std::lock_guard<std::mutex> lock(state->mutex);
-                if(result==MGMEM_OK || result==MGMEM_PROVIDER_ERROR)state->final_snapshot.over_budget_bytes=0;
-                else state->owned->domain=domain; // Non-consuming failure remains quarantined.
+                if(result!=MGMEM_OK) {
+                    std::lock_guard<std::mutex> lock(state->mutex);
+                    state->final_snapshot_available=false;
+                    if(result!=MGMEM_PROVIDER_ERROR)state->owned->domain=domain; // Non-consuming failure remains quarantined.
+                }
             }
+        }
+        if (result!=MGMEM_OK) {
+            std::lock_guard<std::mutex> lock(state->mutex);
+            state->final_snapshot_available=false;
         }
     }
     {
@@ -262,15 +303,25 @@ mgmem_status schedule_close(u64 id) noexcept {
     unsigned expected=close_open;
     if(!state->closing.compare_exchange_strong(expected,close_starting))
         return expected==close_admitted?MGMEM_OK:MGMEM_BUSY;
+    if (!reserve_reaper()) {
+        state->closing.store(close_open);
+        return MGMEM_OUT_OF_MEMORY;
+    }
     std::thread *worker=nullptr;
     try {
 #if defined(MGMEM_JNI_CLOSE_TEST_HOOKS)
         mgmem_jni_close_test::before_create();
 #endif
         // Allocate the thread object before its constructor starts the worker.
-        worker=new std::thread([state,id] {reap(id,state);});
+        worker=new std::thread([state,id] {
+            struct ReaperSlot {
+                ~ReaperSlot() { pressure_registry().active_reapers.fetch_sub(1, std::memory_order_release); }
+            } slot;
+            reap(id,state);
+        });
     } catch (...) {
         // Construction failed: no thread exists and this admission is safe to retry.
+        pressure_registry().active_reapers.fetch_sub(1, std::memory_order_release);
         state->closing.store(close_open);
         return MGMEM_OUT_OF_MEMORY;
     }
@@ -288,26 +339,52 @@ mgmem_status schedule_close(u64 id) noexcept {
     state->closing.store(close_admitted);
     return MGMEM_OK;
 }
-}
-
-extern "C" MGMEM_PRESSURE_API mgmem_status mgmem_android_pressure_register_v1(mgmem_domain *domain,
-    const mgmem_domain_lifetime_v1 *lifetime,const mgmem_pressure_options_v1 *options,u64 *out) {
+struct JavaBinding {
+    jobject listener=nullptr;
+    jlongArray buffer=nullptr;
+    jmethodID method=nullptr;
+    JavaVM *vm=nullptr;
+};
+mgmem_status register_bridge(mgmem_domain *domain,const mgmem_domain_lifetime_v1 *lifetime,
+    const mgmem_pressure_options_v1 *options,std::shared_ptr<Holder> owned,
+    const JavaBinding *binding,u64 *out) {
     if (!out) return MGMEM_INVALID_ARGUMENT;
     *out=0;
     try {
         auto state=std::make_shared<Bridge>();
         u64 id=0;
         {
-            std::lock_guard<std::mutex> lock(registry_mutex);
-            if (next_bridge==max_id) throw std::bad_alloc();
-            id=next_bridge++;
-            bridges.emplace(id,state); // All allocating publication metadata first.
+            auto &r = pressure_registry();
+            std::lock_guard<std::mutex> lock(r.mutex);
+            if (r.bridges.size()>=max_bridges || r.next_bridge>max_id) throw std::bad_alloc();
+            id=r.next_bridge++;
+            r.bridges.emplace(id,state); // All allocating publication metadata first.
         }
         const auto status=mgmem_pressure_create_v1(domain,lifetime,options,&state->control);
-        if(status!=MGMEM_OK){std::lock_guard<std::mutex> lock(registry_mutex);bridges.erase(id);return status;}
-        state->ready.store(true);*out=id;return MGMEM_OK;
+        if(status!=MGMEM_OK) {
+            auto &r = pressure_registry();
+            std::lock_guard<std::mutex> lock(r.mutex);
+            r.bridges.erase(id);
+            return status;
+        }
+        if (owned) state->owned=std::move(owned);
+        if (binding) {
+            state->vm=binding->vm;
+            state->listener=binding->listener;
+            state->final_buffer=binding->buffer;
+            state->completion_method=binding->method;
+        }
+        state->ready.store(true,std::memory_order_release);
+        *out=id;
+        return MGMEM_OK;
     } catch (const std::bad_alloc &) {return MGMEM_OUT_OF_MEMORY;}
     catch (...) {return MGMEM_PROVIDER_ERROR;}
+}
+}
+
+extern "C" MGMEM_PRESSURE_API mgmem_status mgmem_android_pressure_register_v1(mgmem_domain *domain,
+    const mgmem_domain_lifetime_v1 *lifetime,const mgmem_pressure_options_v1 *options,u64 *out) {
+    return register_bridge(domain,lifetime,options,nullptr,nullptr,out);
 }
 extern "C" MGMEM_PRESSURE_API mgmem_status mgmem_android_pressure_unregister_v1(u64 registration) {
     return schedule_close(registration);
@@ -315,20 +392,18 @@ extern "C" MGMEM_PRESSURE_API mgmem_status mgmem_android_pressure_unregister_v1(
 
 #define JNI_NAME(method) Java_io_github_jichuo1_meguviz_memory_android_NativePressureBackend_##method
 namespace {
-struct JavaBinding {
-    jobject listener=nullptr;
-    jlongArray buffer=nullptr;
-    jmethodID method=nullptr;
-    JavaVM *vm=nullptr;
-};
 bool prepare_binding(JNIEnv *env,jobject listener,jlongArray buffer,JavaBinding &binding) {
     binding.listener=env->NewGlobalRef(listener);
     if (env->ExceptionCheck() || !binding.listener) return false;
     binding.buffer=static_cast<jlongArray>(env->NewGlobalRef(buffer));
     if (env->ExceptionCheck() || !binding.buffer) return false;
     jclass type=env->GetObjectClass(listener);
-    if (env->ExceptionCheck() || !type) return false;
+    if (env->ExceptionCheck() || !type) {
+        if (type) env->DeleteLocalRef(type);
+        return false;
+    }
     binding.method=env->GetMethodID(type,"onNativeClosed","(I)V");
+    env->DeleteLocalRef(type);
     if (env->ExceptionCheck() || !binding.method) return false;
     const auto status=env->GetJavaVM(&binding.vm);
     return !env->ExceptionCheck() && status==JNI_OK && binding.vm;
@@ -358,19 +433,16 @@ extern "C" JNIEXPORT jlong JNICALL JNI_NAME(nativeCreate)(JNIEnv *env,jclass,jlo
         auto *pin=new OwnerPin;pin->holder=owned;
         const mgmem_domain_lifetime_v1 lifetime{sizeof(lifetime),1,pin,&OwnerPin::retain,&OwnerPin::release};
         const mgmem_pressure_options_v1 policy{sizeof(policy),1,static_cast<u64>(normal),static_cast<u64>(moderate),static_cast<u64>(critical),25,0};
-        u64 id=0;const auto status=mgmem_android_pressure_register_v1(owned->domain,&lifetime,&policy,&id);
+        u64 id=0;
+        const auto status=register_bridge(owned->domain,&lifetime,&policy,owned,&binding,&id);
         OwnerPin::release(pin);
         if (status!=MGMEM_OK) throw std::bad_alloc();
-        auto state=bridge(id);if(!state)throw std::bad_alloc();
-        std::lock_guard<std::mutex> lock(state->mutex);
-        if(state->closing.load())throw std::bad_alloc();
-        state->owned=std::move(owned);state->vm=binding.vm;
-        state->listener=binding.listener;state->final_buffer=binding.buffer;state->completion_method=binding.method;
         binding.listener=nullptr;binding.buffer=nullptr;
         return static_cast<jlong>(id);
     } catch (...) {
         release_binding(env,binding);
-        if(!env->ExceptionCheck())fail(env,"native creation failed");return 0;
+        if(!env->ExceptionCheck())fail(env,"native creation failed");
+        return 0;
     }
 }
 extern "C" JNIEXPORT jboolean JNICALL JNI_NAME(nativeExists)(JNIEnv *,jclass,jlong token) {return token>0 && bridge(token)?JNI_TRUE:JNI_FALSE;}
@@ -424,7 +496,10 @@ extern "C" JNIEXPORT jlongArray JNICALL JNI_NAME(nativeSnapshot)(JNIEnv *env,jcl
         }
         snapshot_values(state,observed,values);
     }
-    auto result=env->NewLongArray(16);if(result)env->SetLongArrayRegion(result,0,16,values);return result;
+    auto result=env->NewLongArray(16);
+    if(!result || env->ExceptionCheck()) return nullptr;
+    env->SetLongArrayRegion(result,0,16,values);
+    return env->ExceptionCheck()?nullptr:result;
 }
 extern "C" JNIEXPORT jint JNICALL JNI_NAME(nativeBeginClose)(JNIEnv *,jclass,jlong token) {return token>0?schedule_close(token):MGMEM_IS_CLOSED;}
 extern "C" JNIEXPORT void JNICALL JNI_NAME(nativePollCompletion)(JNIEnv *env,jclass,jlong token) {
@@ -435,34 +510,85 @@ extern "C" JNIEXPORT jlong JNICALL JNI_NAME(nativeHoldProbe)(JNIEnv *env,jclass,
         auto state=token>0?bridge(token):nullptr;
         if (!state || bytes<=0 || bytes>64*1024*1024) {fail(env,"invalid probe");return 0;}
         const char *failure=nullptr;
-        const auto admit=[&]() -> jlong {
-        std::lock_guard<std::mutex> lock(state->mutex);
-        if (!state->owned || state->closing.load()) {failure="owned domain required";return 0;}
-        auto item=std::make_shared<Probe>(state->owned);
+        std::shared_ptr<Probe> item;
+        {
+            // Pin active_probes under state->mutex before releasing it so reap()
+            // cannot destroy the owned domain while allocation and memset run.
+            std::lock_guard<std::mutex> lock(state->mutex);
+            if (!state->owned || state->closing.load()) {
+                failure="owned domain required";
+            } else {
+                item=std::make_shared<Probe>(state->owned);
+            }
+        }
+        if (failure) {fail(env,failure);return 0;}
+        const auto count=static_cast<u64>(bytes);
         mgmem_handle_v1 owner{};
-        auto status=mgmem_allocate_v1(item->holder->domain,bytes,64,&owner);
-        if (status!=MGMEM_OK) {failure="probe allocation refused";return 0;}
+        auto status=mgmem_allocate_v1(item->holder->domain,count,64,&owner);
+        if (status!=MGMEM_OK) {
+            item.reset();
+            fail(env,"probe allocation refused");
+            return 0;
+        }
         mgmem_borrow_v1 writer{};
-        status=mgmem_borrow_acquire_v1(item->holder->domain,owner,0,bytes,MGMEM_WRITE,&writer);
-        if(status==MGMEM_OK) {std::memset(writer.data,0x5a,static_cast<size_t>(bytes));status=mgmem_borrow_release_v1(item->holder->domain,writer.lease);}
-        if(status==MGMEM_OK)status=mgmem_borrow_acquire_v1(item->holder->domain,owner,0,bytes,MGMEM_READ,&item->view);
+        status=mgmem_borrow_acquire_v1(item->holder->domain,owner,0,count,MGMEM_WRITE,&writer);
+        if (status==MGMEM_OK) {
+            if (!writer.data || writer.length!=count) {
+                status=MGMEM_PROVIDER_ERROR;
+            } else {
+                std::memset(writer.data,0x5a,static_cast<size_t>(count));
+                status=mgmem_borrow_release_v1(item->holder->domain,writer.lease);
+            }
+        }
+        if (status==MGMEM_OK) {
+            status=mgmem_borrow_acquire_v1(item->holder->domain,owner,0,count,MGMEM_READ,&item->view);
+            if (status==MGMEM_OK && (!item->view.data || item->view.length!=count)) status=MGMEM_PROVIDER_ERROR;
+        }
         const auto release=mgmem_release_v1(item->holder->domain,owner);
-        if(status!=MGMEM_OK || release!=MGMEM_OK) {failure="probe admission failed";return 0;}
-        std::lock_guard<std::mutex> registry_lock(registry_mutex);
-        if(next_probe==max_id) {failure="probe IDs exhausted";return 0;}
-        const u64 id=next_probe++;probes.emplace(id,item);return static_cast<jlong>(id);
-        };
-        const auto id=admit();if(failure)fail(env,failure);return id;
+        if (status!=MGMEM_OK || release!=MGMEM_OK) {
+            item.reset();
+            fail(env,"probe admission failed");
+            return 0;
+        }
+        u64 id=0;
+        {
+            auto &r = pressure_registry();
+            std::lock_guard<std::mutex> registry_lock(r.mutex);
+            if (r.probes.size()>=max_probes) {
+                failure="probe limit reached";
+            } else if (r.next_probe>max_id) {
+                failure="probe IDs exhausted";
+            } else {
+                id=r.next_probe++;
+                r.probes.emplace(id,item);
+            }
+        }
+        // Any rollback destruction of item runs outside registry and state locks.
+        if (failure) {
+            item.reset();
+            fail(env,failure);
+            return 0;
+        }
+        return static_cast<jlong>(id);
     } catch (...) {fail(env,"probe creation failed");return 0;}
 }
 extern "C" JNIEXPORT jboolean JNICALL JNI_NAME(nativeReadProbe)(JNIEnv *,jclass,jlong token) {
     auto item=token>0?probe(token):nullptr;if(!item)return JNI_FALSE;
     std::lock_guard<std::mutex> lock(item->mutex);
-    return item->view.data && static_cast<const unsigned char *>(item->view.data)[0]==0x5a &&
+    return item->view.data && item->view.length>0 &&
+        static_cast<const unsigned char *>(item->view.data)[0]==0x5a &&
         static_cast<const unsigned char *>(item->view.data)[item->view.length-1]==0x5a?JNI_TRUE:JNI_FALSE;
 }
 extern "C" JNIEXPORT void JNICALL JNI_NAME(nativeReleaseProbe)(JNIEnv *,jclass,jlong token) {
-    std::shared_ptr<Probe> held;
-    {std::lock_guard<std::mutex> lock(registry_mutex);auto found=probes.find(token);if(found!=probes.end()){held=std::move(found->second);probes.erase(found);}}
-    // Destruction occurs outside registry; an in-flight read has its own shared pin.
+    if (token<=0) return;
+    try {
+        std::shared_ptr<Probe> held;
+        {
+            auto &r = pressure_registry();
+            std::lock_guard<std::mutex> lock(r.mutex);
+            auto found=r.probes.find(static_cast<u64>(token));
+            if(found!=r.probes.end()){held=std::move(found->second);r.probes.erase(found);}
+        }
+        // Destruction occurs outside registry; an in-flight read has its own shared pin.
+    } catch (...) {}
 }

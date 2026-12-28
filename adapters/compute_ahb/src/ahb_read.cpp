@@ -9,8 +9,10 @@
 #include <mgmem/ahb_slot.h>
 #include <meguviz/compute_android.h>
 #include <android/hardware_buffer.h>
+#include "../../common/compute_status.hpp"
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <new>
@@ -20,7 +22,6 @@ extern "C" int mgmem_ahb_test_wait(int fd, int timeout_ms);
 extern "C" void mgmem_ahb_test_close(int fd);
 #else
 #include "../../common/sync_file_wait.hpp"
-#include <unistd.h>
 #endif
 
 struct mgmem_ahb_recovery {
@@ -49,7 +50,7 @@ void close_fd(int fd) noexcept {
 #if defined(MGMEM_AHB_TESTING)
     mgmem_ahb_test_close(fd);
 #else
-    (void)close(fd);
+    mgmem_detail::close_fd(fd);
 #endif
 }
 
@@ -115,18 +116,6 @@ mgmem_status release_mapping(void *context) noexcept {
     release_reference(state);
     return MGMEM_OK;
 }
-
-mgmem_status compute_status(MgcStatus status) noexcept {
-    switch (status) {
-    case MGC_SUCCESS: return MGMEM_OK;
-    case MGC_INVALID_ARGUMENT: return MGMEM_INVALID_ARGUMENT;
-    case MGC_BUSY: case MGC_BACKPRESSURE: return MGMEM_BUSY;
-    case MGC_OUT_OF_MEMORY: return MGMEM_OUT_OF_MEMORY;
-    case MGC_TIMEOUT: return MGMEM_TIMEOUT;
-    case MGC_UNSUPPORTED_ABI: case MGC_UNSUPPORTED_CAPABILITY: return MGMEM_UNSUPPORTED;
-    default: return MGMEM_PROVIDER_ERROR;
-    }
-}
 }
 
 static mgmem_status map_ahb(mgmem_domain *domain, MgcLease *lease, uint64_t external_id,
@@ -148,9 +137,9 @@ static mgmem_status map_ahb(mgmem_domain *domain, MgcLease *lease, uint64_t exte
     if (status != MGC_SUCCESS) {
         *error_stage = MGMEM_AHB_STAGE_COMPUTE;
         *error_status = status;
-        return compute_status(status);
+        return mgmem_detail::translate_compute_status(status);
     }
-    if (info.header.struct_size < sizeof(info) || info.header.abi_major != MGC_ABI_MAJOR ||
+    if (!mgmem_detail::valid_compute_header(info.header, sizeof(info)) ||
         info.access != (write ? MGC_ACCESS_WRITE : MGC_ACCESS_READ) || info.format != MGC_FORMAT_RGBA8 ||
         info.byte_offset != 0 || !info.capacity_bytes || info.byte_length != info.capacity_bytes)
         return MGMEM_UNSUPPORTED;
@@ -160,7 +149,7 @@ static mgmem_status map_ahb(mgmem_domain *domain, MgcLease *lease, uint64_t exte
     if (status != MGC_SUCCESS || !buffer) {
         *error_stage = MGMEM_AHB_STAGE_COMPUTE;
         *error_status = status;
-        return status == MGC_SUCCESS ? MGMEM_PROVIDER_ERROR : compute_status(status);
+        return status == MGC_SUCCESS ? MGMEM_PROVIDER_ERROR : mgmem_detail::translate_compute_status(status);
     }
     AHardwareBuffer_Desc desc{};
     AHardwareBuffer_describe(buffer, &desc);
@@ -172,7 +161,8 @@ static mgmem_status map_ahb(mgmem_domain *domain, MgcLease *lease, uint64_t exte
         (read_usage != AHARDWAREBUFFER_USAGE_CPU_READ_RARELY && read_usage != AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN) ||
         (write && write_usage != AHARDWAREBUFFER_USAGE_CPU_WRITE_RARELY && write_usage != AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN) ||
         desc.width != info.width || desc.height != info.height || stride != info.row_stride_bytes ||
-        stride > std::numeric_limits<uint64_t>::max() / desc.height || stride * desc.height > info.capacity_bytes)
+        stride > std::numeric_limits<uint64_t>::max() / desc.height || stride * desc.height > info.capacity_bytes ||
+        stride * desc.height > std::numeric_limits<std::size_t>::max())
         return MGMEM_UNSUPPORTED;
 
     mgmem_ahb_recovery *state = nullptr;
@@ -199,12 +189,22 @@ static mgmem_status map_ahb(mgmem_domain *domain, MgcLease *lease, uint64_t exte
     mgc_lease_retain(lease);
     status = mgc_android_release_to_external(lease, &state->ready_fd);
     if (status != MGC_SUCCESS) {
-        close_fd(state->ready_fd);
-        mgc_lease_release(lease);
-        release_reference(state);
         *error_stage = MGMEM_AHB_STAGE_COMPUTE;
         *error_status = status;
-        return compute_status(status);
+        if (status != MGC_BUSY && status != MGC_BACKPRESSURE) {
+            // Compute may have issued an ownership transition before a hard
+            // failure. Its public API does not prove physical retirement.
+            state->uncertain = true;
+            notify(state, MGMEM_AHB_STAGE_COMPUTE, status);
+            *recovery = state;
+            return mgmem_detail::translate_compute_status(status);
+        }
+        close_fd(state->ready_fd);
+        state->ready_fd = -1;
+        mgc_lease_release(lease);
+        state->lease = nullptr;
+        release_reference(state);
+        return mgmem_detail::translate_compute_status(status);
     }
 
     mgmem_status result = MGMEM_OK;

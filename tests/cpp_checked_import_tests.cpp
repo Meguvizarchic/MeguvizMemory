@@ -172,13 +172,17 @@ void borrow_destructor_failure() {
 }
 
 void move_assignment_failure() {
-    static Origin first, second;
+    static Origin first, second, third, fourth;
     first.release_status = MGMEM_BUSY;
-    mgmem::domain a, b;
+    third.release_status = MGMEM_BUSY;
+    mgmem::domain a, b, c, d;
     CHECK(mgmem::domain::create(options(), a) == MGMEM_OK);
     CHECK(mgmem::domain::create(options(), b) == MGMEM_OK);
-    mgmem::owned_allocation first_owner, second_owner;
+    CHECK(mgmem::domain::create(options(), c) == MGMEM_OK);
+    CHECK(mgmem::domain::create(options(), d) == MGMEM_OK);
+    mgmem::owned_allocation first_owner, second_owner, third_owner, fourth_owner;
     auto first_input = first.descriptor(1009), second_input = second.descriptor(1010);
+    auto third_input = third.descriptor(1014), fourth_input = fourth.descriptor(1015);
     CHECK(a.import_external_checked(first_input, first_owner) == MGMEM_OK);
     CHECK(b.import_external_checked(second_input, second_owner) == MGMEM_OK);
     first_owner = std::move(second_owner);
@@ -186,6 +190,18 @@ void move_assignment_failure() {
     CHECK(first_owner.release() == MGMEM_OK && second.releases == 1 && !b.quarantined());
     assert_quarantine(a, 64);
     CHECK(b.begin_close() == MGMEM_OK && b.collect() == MGMEM_OK && b.drain(0) == MGMEM_OK);
+    CHECK(c.import_external_checked(third_input, third_owner) == MGMEM_OK);
+    CHECK(d.import_external_checked(fourth_input, fourth_owner) == MGMEM_OK);
+    mgmem::borrow third_view, fourth_view;
+    CHECK(third_owner.acquire_borrow(0, 64, MGMEM_READ, third_view) == MGMEM_OK);
+    CHECK(fourth_owner.acquire_borrow(0, 64, MGMEM_READ, fourth_view) == MGMEM_OK);
+    CHECK(third_owner.release() == MGMEM_OK && third.releases == 0);
+    CHECK(fourth_owner.release() == MGMEM_OK && fourth.releases == 0);
+    third_view = std::move(fourth_view);
+    CHECK(third_view && !fourth_view && third.releases == 1 && c.quarantined());
+    CHECK(third_view.release() == MGMEM_OK && fourth.releases == 1 && !d.quarantined());
+    assert_quarantine(c, 64);
+    CHECK(d.begin_close() == MGMEM_OK && d.collect() == MGMEM_OK && d.drain(0) == MGMEM_OK);
 }
 
 void rollback_failure() {
@@ -248,7 +264,8 @@ void arena_normal() {
     CHECK(domain.import_external_arena(plain_input, plain_owner) == MGMEM_OK);
     CHECK(plain_owner.release() == MGMEM_OK && plain.releases == 1);
     CHECK(domain.allocate(64, 16, workspace) == MGMEM_OK);
-    mgmem::borrow input_view, workspace_view;
+    mgmem::borrow input_view, workspace_view, denied_write;
+    CHECK(imported.acquire_borrow(0, 64, MGMEM_WRITE, denied_write) == MGMEM_UNSUPPORTED && !denied_write);
     CHECK(imported.acquire_borrow(0, 64, MGMEM_READ, input_view) == MGMEM_OK);
     CHECK(workspace.acquire_borrow(0, 64, MGMEM_WRITE, workspace_view) == MGMEM_OK);
     CHECK(input_view.data() == origin.bytes && workspace_view.write_data() != origin.bytes);

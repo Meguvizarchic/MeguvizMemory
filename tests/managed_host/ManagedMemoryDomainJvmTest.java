@@ -100,6 +100,68 @@ public final class ManagedMemoryDomainJvmTest {
         lease.close(); finish(d);
         long[] after = counts();
         check(after[0] == before[0] && after[1] == before[1] && after[2] == before[2], "normal registry leak");
+        if (!arena) checkBoundsAndDirectBufferError();
+    }
+    private static void rejectedArg(Runnable op, String msg) {
+        try { op.run(); } catch (IllegalArgumentException | IndexOutOfBoundsException | NullPointerException expected) { return; }
+        throw new AssertionError(msg);
+    }
+    private static void checkBoundsAndDirectBufferError() throws Exception {
+        rejectedArg(() -> ManagedMemoryDomain.system(0), "system(0)");
+        rejectedArg(() -> ManagedMemoryDomain.system(-1), "system(-1)");
+        rejectedArg(() -> ManagedMemoryDomain.arena(0, 64), "arena(0,64)");
+        rejectedArg(() -> ManagedMemoryDomain.arena(64, 0), "arena(64,0)");
+        rejectedArg(() -> ManagedMemoryDomain.arena(64, -8), "arena(64,-8)");
+        ManagedMemoryDomain d = ManagedMemoryDomain.system(8192);
+        rejectedArg(() -> d.allocate(0, 8), "alloc(0,8)");
+        rejectedArg(() -> d.allocate(-1, 8), "alloc(-1,8)");
+        rejectedArg(() -> d.allocate(8, 0), "alloc(8,0)");
+        rejectedArg(() -> d.allocate(8, 3), "alloc(8,3)");
+        rejectedArg(() -> d.allocate(8, -8), "alloc(8,-8)");
+        rejectedArg(() -> d.allocate(8, Long.MIN_VALUE), "alloc(8,MIN)");
+        rejectedStatus(() -> d.allocate(Long.MAX_VALUE, 8), 4, "alloc(MAX,8)");
+        rejectedArg(() -> d.setBudget(-1), "setBudget(-1)");
+        rejectedArg(() -> d.attachPressure(-1, 0), "attach(-1,0)");
+        rejectedArg(() -> d.attachPressure(10, -1), "attach(10,-1)");
+        rejectedArg(() -> d.attachPressure(10, 11), "attach(10,11)");
+        ManagedMemoryDomain.Allocation owner = d.allocate(64, 8);
+        rejectedArg(() -> owner.borrowRead(-1, 1), "borrowRead(-1,1)");
+        rejectedArg(() -> owner.borrowRead(0, 0), "borrowRead(0,0)");
+        rejectedArg(() -> owner.borrowRead(0, -1), "borrowRead(0,-1)");
+        rejectedArg(() -> owner.borrowRead(Long.MAX_VALUE, 1), "borrowRead(MAX,1)");
+        rejectedArg(() -> owner.borrowWrite(1, Long.MAX_VALUE), "borrowWrite(1,MAX)");
+        ManagedMemoryDomain.Lease lease = owner.borrowWrite(0, 64);
+        byte[] buf = new byte[16];
+        rejectedArg(() -> lease.read(0, null, 0, 1), "read(null)");
+        rejectedArg(() -> lease.read(-1, buf, 0, 1), "read(-1)");
+        rejectedArg(() -> lease.read(0, buf, -1, 1), "read(arrOff=-1)");
+        rejectedArg(() -> lease.read(0, buf, 0, -1), "read(count=-1)");
+        rejectedArg(() -> lease.read(Long.MAX_VALUE, buf, 0, 1), "read(off=MAX)");
+        rejectedArg(() -> lease.read(0, buf, Integer.MAX_VALUE, 1), "read(arrOff=MAX)");
+        rejectedArg(() -> lease.write(0, new byte[NativeMemoryLease.MAX_WRITE_BYTES + 1], 0,
+            NativeMemoryLease.MAX_WRITE_BYTES + 1), "write(>MAX_WRITE_BYTES)");
+        rejectedArg(() -> lease.copyTo(null, 0, 0, 1), "copyTo(null)");
+        rejectedArg(() -> lease.copyTo(lease, 0, 0, NativeMemoryLease.MAX_COPY_BYTES + 1), "copyTo(>MAX)");
+        rejectedArg(() -> { try { lease.withDirectBuffer(null); } catch (Exception e) { if (e instanceof RuntimeException) throw (RuntimeException)e; throw new RuntimeException(e); } }, "withDirectBuffer(null)");
+        rejectedArg(() -> { try { lease.withDirectBuffer(0, 0, b -> {}); } catch (Exception e) { if (e instanceof RuntimeException) throw (RuntimeException)e; throw new RuntimeException(e); } }, "withDirectBuffer(0,0)");
+        rejectedArg(() -> { try { lease.withDirectBuffer(-1, 1, b -> {}); } catch (Exception e) { if (e instanceof RuntimeException) throw (RuntimeException)e; throw new RuntimeException(e); } }, "withDirectBuffer(-1,1)");
+        rejectedArg(() -> { try { lease.withDirectBuffer(0, Integer.MAX_VALUE + 1L, b -> {}); } catch (Exception e) { if (e instanceof RuntimeException) throw (RuntimeException)e; throw new RuntimeException(e); } }, "withDirectBuffer(>INT_MAX)");
+        java.nio.ByteBuffer[] escaped = new java.nio.ByteBuffer[1];
+        java.io.IOException boom = new java.io.IOException("user callback error");
+        boolean sawBoom = false;
+        try {
+            lease.withDirectBuffer(0, 16, view -> { escaped[0] = view; throw boom; });
+        } catch (java.io.IOException caught) { sawBoom = caught == boom; }
+        check(sawBoom && escaped[0] != null && escaped[0].limit() == 0 && lease.closeState() == NativeMemoryLease.CLOSE_OPEN,
+            "withDirectBuffer exception cleanup");
+        lease.close(); lease.close(); owner.close();
+        rejectedStatus(d::forgetClosed, 6, "forgetClosed on OPEN domain");
+        d.beginClose();
+        finish(d);
+        rejected(() -> d.allocate(1, 8), "allocate after forgetClosed");
+        rejected(() -> d.setBudget(16), "setBudget after forgetClosed");
+        rejected(() -> d.attachPressure(8, 4), "attachPressure after forgetClosed");
+        rejected(d::snapshot, "snapshot after forgetClosed");
     }
     private static void workerRetry() throws Exception {
         ManagedMemoryDomain d = ManagedMemoryDomain.system(4096);

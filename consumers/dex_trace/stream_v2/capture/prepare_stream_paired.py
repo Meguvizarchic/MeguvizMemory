@@ -20,8 +20,8 @@ sys.path.insert(0, str(DEX_TRACE))
 import prepare
 import prepare_consumer
 
-PAIRED_SHA = '1b156fc937b05a04e2c772c876ede193a05d0d1340a93d65301f7a202c37b577'
-PAIRED_BYTES = 26574
+PAIRED_SHA = '2e50e88deffd6b702440752fb28c1c5fe7aa49412235e2a9aed7d12c008c82f0'
+PAIRED_BYTES = 26955
 COMPONENTS = (
     'consumers/dex_trace/stream_v2/capture/stream_trace.hpp',
     'consumers/dex_trace/stream_v2/capture/stream_trace.cpp',

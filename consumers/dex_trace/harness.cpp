@@ -12,7 +12,7 @@
 #include <cstdint>
 #include <fstream>
 #include <iostream>
-#include <memory_resource>
+#include <limits>
 #include <span>
 #include <string>
 #include <vector>
@@ -73,7 +73,8 @@ namespace mgmem_dex_trace {
 void observed(std::span<const uint8_t> input, uint64_t offset, uint32_t site) noexcept {
     if (!active) return;
     auto &r = *active;
-    ++r.attempted;
+    if (r.attempted != std::numeric_limits<uint64_t>::max()) ++r.attempted;
+    else { r.incomplete = true; return; }
     if (input.data() != r.base || input.size() != r.size || offset >= r.size ||
         !((site >= 1 && site <= 31) || site == 1001) || r.events.size() >= r.limit) {
         r.incomplete = true;
@@ -86,9 +87,15 @@ void observed(std::span<const uint8_t> input, uint64_t offset, uint32_t site) no
 int main(int argc, char **argv) {
     if (argc != 3) return 2;
     try {
-        size_t used = 0;
-        const auto max_events = std::stoull(argv[2], &used);
-        if (argv[2][used] != '\0' || max_events == 0 || max_events > 1000000) return 2;
+        if (!argv[2][0]) return 2;
+        uint64_t max_events = 0;
+        for (const char *p = argv[2]; *p; ++p) {
+            if (*p < '0' || *p > '9') return 2;
+            const unsigned digit = static_cast<unsigned>(*p - '0');
+            if (max_events > (1000000u - digit) / 10u) return 2;
+            max_events = max_events * 10u + digit;
+        }
+        if (max_events == 0 || max_events > 1000000) return 2;
         std::ifstream input(argv[1], std::ios::binary | std::ios::ate);
         if (!input) return 2;
         const auto end = input.tellg();

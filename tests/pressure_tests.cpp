@@ -107,5 +107,80 @@ void blocked_cleanup() {
     {std::lock_guard<std::mutex> lock(slow.mutex);slow.allow=true;slow.changed.notify_all();}
     CHECK(mgmem_pressure_drain_v1(p,1000)==MGMEM_OK);CHECK(mgmem_pressure_destroy_v1(p)==MGMEM_OK);CHECK(slow.frees==1 && life.released==1);cleanup(d);
 }
+void v1_abi_errors_and_release_throw() {
+    auto *d=create();Lifetime life;auto t=life.table();auto o=policy();mgmem_pressure_controller *p=nullptr;
+    CHECK(mgmem_pressure_create_v1(d,&t,&o,nullptr)==MGMEM_INVALID_ARGUMENT);
+    CHECK(mgmem_pressure_create_v1(nullptr,&t,&o,&p)==MGMEM_INVALID_ARGUMENT && !p);
+    CHECK(mgmem_pressure_create_v1(d,nullptr,&o,&p)==MGMEM_INVALID_ARGUMENT && !p);
+    CHECK(mgmem_pressure_create_v1(d,&t,nullptr,&p)==MGMEM_INVALID_ARGUMENT && !p);
+    auto bad_t=t;bad_t.struct_size=sizeof(bad_t)-1;CHECK(mgmem_pressure_create_v1(d,&bad_t,&o,&p)==MGMEM_INVALID_ARGUMENT);
+    bad_t=t;bad_t.version=2;CHECK(mgmem_pressure_create_v1(d,&bad_t,&o,&p)==MGMEM_UNSUPPORTED);
+    bad_t=t;bad_t.retain=nullptr;CHECK(mgmem_pressure_create_v1(d,&bad_t,&o,&p)==MGMEM_INVALID_ARGUMENT);
+    bad_t=t;bad_t.release=nullptr;CHECK(mgmem_pressure_create_v1(d,&bad_t,&o,&p)==MGMEM_INVALID_ARGUMENT);
+    auto bad_o=o;bad_o.struct_size=sizeof(bad_o)-1;CHECK(mgmem_pressure_create_v1(d,&t,&bad_o,&p)==MGMEM_INVALID_ARGUMENT);
+    bad_o=o;bad_o.version=2;CHECK(mgmem_pressure_create_v1(d,&t,&bad_o,&p)==MGMEM_UNSUPPORTED);
+    bad_o=o;bad_o.required_flags=1;CHECK(mgmem_pressure_create_v1(d,&t,&bad_o,&p)==MGMEM_UNSUPPORTED);
+    bad_o=o;bad_o.normal_budget_bytes=0;CHECK(mgmem_pressure_create_v1(d,&t,&bad_o,&p)==MGMEM_INVALID_ARGUMENT);
+    bad_o=o;bad_o.moderate_budget_bytes=o.normal_budget_bytes+1;CHECK(mgmem_pressure_create_v1(d,&t,&bad_o,&p)==MGMEM_INVALID_ARGUMENT);
+    bad_o=o;bad_o.critical_budget_bytes=o.moderate_budget_bytes+1;CHECK(mgmem_pressure_create_v1(d,&t,&bad_o,&p)==MGMEM_INVALID_ARGUMENT);
+    bad_o=o;bad_o.deferred_poll_ms=0;CHECK(mgmem_pressure_create_v1(d,&t,&bad_o,&p)==MGMEM_INVALID_ARGUMENT);
+    bad_o=o;bad_o.deferred_poll_ms=60001;CHECK(mgmem_pressure_create_v1(d,&t,&bad_o,&p)==MGMEM_INVALID_ARGUMENT);
+    bad_o=o;bad_o.normal_budget_bytes=512;bad_o.moderate_budget_bytes=256;bad_o.critical_budget_bytes=0;
+    CHECK(mgmem_pressure_create_v1(d,&t,&bad_o,&p)==MGMEM_INVALID_ARGUMENT);
+    CHECK(life.retained==1 && life.released==1);
+    // Boundary poll intervals 1 and 60000 ms are accepted.
+    auto poll1=o;poll1.deferred_poll_ms=1;CHECK(mgmem_pressure_create_v1(d,&t,&poll1,&p)==MGMEM_OK);
+    CHECK(mgmem_pressure_drain_v1(p,0)==MGMEM_INVALID_ARGUMENT);
+    const auto max_ms=static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::duration::max()/4).count());
+    CHECK(mgmem_pressure_drain_v1(p,max_ms+1)==MGMEM_OVERFLOW);
+    CHECK(mgmem_pressure_drain_v1(p,UINT64_MAX)==MGMEM_OVERFLOW);
+    CHECK(mgmem_pressure_notify_v1(nullptr,0)==MGMEM_INVALID_ARGUMENT);
+    CHECK(mgmem_pressure_notify_v1(p,MGMEM_PRESSURE_CRITICAL+1)==MGMEM_INVALID_ARGUMENT);
+    mgmem_pressure_snapshot_v1 snap{};
+    CHECK(mgmem_pressure_snapshot_v1_get(nullptr,&snap,sizeof(snap))==MGMEM_INVALID_ARGUMENT);
+    CHECK(mgmem_pressure_snapshot_v1_get(p,nullptr,sizeof(snap))==MGMEM_INVALID_ARGUMENT);
+    CHECK(mgmem_pressure_snapshot_v1_get(p,&snap,0)==MGMEM_INVALID_ARGUMENT);
+    CHECK(mgmem_pressure_snapshot_v1_get(p,&snap,sizeof(snap)-1)==MGMEM_INVALID_ARGUMENT);
+    CHECK(mgmem_pressure_snapshot_v1_get(p,&snap,sizeof(snap)+8)==MGMEM_OK && snap.domain_observation==MGMEM_PRESSURE_OBSERVATION_LIVE);
+    CHECK(mgmem_pressure_begin_close_v1(nullptr)==MGMEM_INVALID_ARGUMENT);
+    CHECK(mgmem_pressure_drain_v1(nullptr,0)==MGMEM_INVALID_ARGUMENT);
+    CHECK(mgmem_pressure_destroy_v1(nullptr)==MGMEM_INVALID_ARGUMENT);
+    CHECK(mgmem_pressure_destroy_v1(p)==MGMEM_BUSY);
+    CHECK(mgmem_pressure_begin_close_v1(p)==MGMEM_OK);
+    CHECK(mgmem_pressure_begin_close_v1(p)==MGMEM_OK);
+    CHECK(mgmem_pressure_drain_v1(p,1000)==MGMEM_OK);
+    CHECK(snapshot(p).domain_observation==MGMEM_PRESSURE_OBSERVATION_LAST_BEFORE_RELEASE);
+    CHECK(mgmem_pressure_destroy_v1(p)==MGMEM_OK);
+    // Reject v2 controller passed to v1 APIs.
+    mgmem_pressure_options_v2 o2{sizeof(o2),2,512,128,60000,4,4,0};
+    mgmem_pressure_controller *p2=nullptr;
+    CHECK(mgmem_pressure_create_v2(d,&t,&o2,&p2)==MGMEM_OK);
+    CHECK(mgmem_pressure_notify_v1(p2,0)==MGMEM_UNSUPPORTED);
+    CHECK(mgmem_pressure_snapshot_v1_get(p2,&snap,sizeof(snap))==MGMEM_UNSUPPORTED);
+    CHECK(mgmem_pressure_begin_close_v1(p2)==MGMEM_UNSUPPORTED);
+    CHECK(mgmem_pressure_drain_v1(p2,0)==MGMEM_UNSUPPORTED);
+    CHECK(mgmem_pressure_destroy_v1(p2)==MGMEM_UNSUPPORTED);
+    CHECK(mgmem_pressure_begin_close_v2(p2)==MGMEM_OK && mgmem_pressure_drain_v2(p2,1000)==MGMEM_OK && mgmem_pressure_destroy_v2(p2)==MGMEM_OK);
+    // Throwing lifetime.release on destroy returns PROVIDER_ERROR once without retrying.
+    struct ThrowRelease {
+        std::atomic<unsigned> retains{0},releases{0};
+        static void retain(void *ctx){++static_cast<ThrowRelease *>(ctx)->retains;}
+        static void release(void *ctx){++static_cast<ThrowRelease *>(ctx)->releases;throw 7;}
+    } bad_life;
+    mgmem_domain_lifetime_v1 tl{sizeof(tl),1,&bad_life,ThrowRelease::retain,ThrowRelease::release};
+    auto poll60=o;poll60.deferred_poll_ms=60000;
+    CHECK(mgmem_pressure_create_v1(d,&tl,&poll60,&p)==MGMEM_OK);
+    CHECK(mgmem_pressure_begin_close_v1(p)==MGMEM_OK && mgmem_pressure_drain_v1(p,1000)==MGMEM_OK);
+    CHECK(mgmem_pressure_destroy_v1(p)==MGMEM_PROVIDER_ERROR && bad_life.retains==1 && bad_life.releases==1);
+    // Creating on a closed domain fails with IS_CLOSED; notify after domain close propagates IS_CLOSED.
+    CHECK(mgmem_pressure_create_v1(d,&t,&o,&p)==MGMEM_OK);
+    CHECK(mgmem_domain_begin_close_v1(d)==MGMEM_OK);
+    CHECK(mgmem_pressure_notify_v1(p,MGMEM_PRESSURE_MODERATE)==MGMEM_IS_CLOSED);
+    CHECK(snapshot(p).last_status==MGMEM_IS_CLOSED);
+    CHECK(mgmem_pressure_begin_close_v1(p)==MGMEM_OK && mgmem_pressure_drain_v1(p,1000)==MGMEM_OK && mgmem_pressure_destroy_v1(p)==MGMEM_OK);
+    mgmem_pressure_controller *closed_p=nullptr;
+    CHECK(mgmem_pressure_create_v1(d,&t,&o,&closed_p)==MGMEM_IS_CLOSED && !closed_p);
+    CHECK(mgmem_domain_collect_v1(d)==MGMEM_OK && mgmem_domain_drain_v1(d,0)==MGMEM_OK && mgmem_domain_destroy_v1(d)==MGMEM_OK);
 }
-int main(){retiring_close();deferred_trim_restore();blocked_cleanup();std::printf("{\"suite\":\"mgmem-pressure-v1\",\"tests\":3,\"checks\":%u,\"status\":\"PASS\"}\n",checks);}
+}
+int main(){retiring_close();deferred_trim_restore();blocked_cleanup();v1_abi_errors_and_release_throw();std::printf("{\"suite\":\"mgmem-pressure-v1\",\"tests\":3,\"checks\":%u,\"status\":\"PASS\"}\n",checks);}

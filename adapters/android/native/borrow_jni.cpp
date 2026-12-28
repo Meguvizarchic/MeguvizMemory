@@ -22,6 +22,7 @@ namespace {
 using u64 = uint64_t;
 constexpr u64 max_token = static_cast<u64>(std::numeric_limits<jlong>::max());
 constexpr size_t inline_staging_bytes = 1024;
+constexpr size_t max_registrations = 65536;
 
 struct Entry {
     std::mutex mutex;
@@ -35,9 +36,18 @@ struct Entry {
     bool closed = false;
 };
 
-std::mutex registry_mutex;
-std::map<u64, std::shared_ptr<Entry>> registry;
-u64 next_token = 1;
+struct BorrowRegistry {
+    std::mutex mutex;
+    std::map<u64, std::shared_ptr<Entry>> entries;
+    u64 next_token = 1;
+};
+
+// Registry and quarantined records deliberately survive until process exit.
+// The JNI DSO must not be unloaded while any registration or call exists.
+BorrowRegistry &borrow_registry() {
+    static BorrowRegistry *value = new BorrowRegistry;
+    return *value;
+}
 std::atomic<size_t> staged_bytes{0};
 #if defined(MGMEM_BORROW_TESTING)
 std::atomic<bool> fail_next_staging_allocation{false};
@@ -87,15 +97,17 @@ mgmem_status write_small_array(JNIEnv *env, jbyteArray array, jint offset, jint 
 }
 
 std::shared_ptr<Entry> lookup(u64 token) {
-    std::lock_guard<std::mutex> lock(registry_mutex);
-    const auto found = registry.find(token);
-    return found == registry.end() ? nullptr : found->second;
+    auto &r = borrow_registry();
+    std::lock_guard<std::mutex> lock(r.mutex);
+    const auto found = r.entries.find(token);
+    return found == r.entries.end() ? nullptr : found->second;
 }
 
 void erase(u64 token, const std::shared_ptr<Entry> &entry) {
-    std::lock_guard<std::mutex> lock(registry_mutex);
-    const auto found = registry.find(token);
-    if (found != registry.end() && found->second == entry) registry.erase(found);
+    auto &r = borrow_registry();
+    std::lock_guard<std::mutex> lock(r.mutex);
+    const auto found = r.entries.find(token);
+    if (found != r.entries.end() && found->second == entry) r.entries.erase(found);
 }
 
 /* No adapter mutex is held while invoking the core or foreign callbacks. An
@@ -148,10 +160,12 @@ extern "C" MGMEM_PRESSURE_API mgmem_status mgmem_android_borrow_register_v1(
         entry->access = access;
         u64 token;
         {
-            std::lock_guard<std::mutex> lock(registry_mutex);
-            if (next_token > max_token) return MGMEM_OVERFLOW;
-            token = next_token++;
-            registry.emplace(token, entry); // Reserve all publication metadata first.
+            auto &r = borrow_registry();
+            std::lock_guard<std::mutex> lock(r.mutex);
+            if (r.entries.size() >= max_registrations) return MGMEM_OUT_OF_MEMORY;
+            if (r.next_token > max_token) return MGMEM_OVERFLOW;
+            token = r.next_token++;
+            r.entries.emplace(token, entry); // Reserve all publication metadata first.
         }
         try {
             lifetime->retain(lifetime->context);
@@ -175,6 +189,11 @@ extern "C" MGMEM_PRESSURE_API mgmem_status mgmem_android_borrow_register_v1(
             }
             erase(token, entry);
             return status;
+        }
+        if (!entry->view.data || entry->view.length != length) {
+            std::lock_guard<std::mutex> lock(entry->mutex);
+            entry->closed = true;
+            return MGMEM_PROVIDER_ERROR;
         }
         { std::lock_guard<std::mutex> lock(entry->mutex); entry->ready = true; }
         *out = token;

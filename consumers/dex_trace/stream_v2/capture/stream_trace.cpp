@@ -141,6 +141,7 @@ bool Recorder::finish() noexcept {
         if (!output_) { fail(Failure::OUTPUT_FAILURE); return false; }
         uint8_t trailer[9]{}; trailer[0] = 2; le64(trailer + 1, recorded_);
         output_.write(reinterpret_cast<const char *>(trailer), sizeof(trailer));
+        output_.flush();
         if (!output_) { fail(Failure::OUTPUT_FAILURE); return false; }
         finished_ = true;
         return true;

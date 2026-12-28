@@ -133,9 +133,12 @@ def main() -> int:
     configure('configure-jni', CONSUMER / 'runtime', jni_build, '-DCMAKE_INSTALL_PREFIX=' + str(jni_prefix))
     run('build-jni', [cmake, '--build', jni_build, '--config', 'Release', '--parallel', '2'])
     run('install-jni', [cmake, '--install', jni_build, '--config', 'Release'])
-    jni = jni_prefix / ('bin/mgmem_pressure_jni.dll' if os.name == 'nt' else 'lib/libmgmem_pressure_jni.so')
-    if not jni.is_file():
+    jni_candidates = ([jni_prefix / 'bin/mgmem_pressure_jni.dll'] if os.name == 'nt' else
+                      [jni_prefix / 'lib/libmgmem_pressure_jni.so', jni_prefix / 'lib64/libmgmem_pressure_jni.so'])
+    jni_matches = [path for path in jni_candidates if path.is_file()]
+    if len(jni_matches) != 1:
         raise RuntimeError('installed_shared_jni_missing')
+    jni = jni_matches[0]
 
     adapter_classes = out / 'adapter-classes'; adapter_classes.mkdir()
     run('compile-current-adapter', [javac, '--release', '8', '-d', adapter_classes, ADAPTER_SOURCE, MANAGED_SOURCE])

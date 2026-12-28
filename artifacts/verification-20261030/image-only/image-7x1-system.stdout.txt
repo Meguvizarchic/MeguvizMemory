@@ -1,1 +1,0 @@
-{"consumer":"ppm_luma_box_blur","success":true,"mode":"system","pixels":7,"checksum":743,"peak_backing_bytes":35,"allocation_count":3,"provider_allocation_count":3,"closed_backing_bytes":0,"late_worker_close_safe":true}

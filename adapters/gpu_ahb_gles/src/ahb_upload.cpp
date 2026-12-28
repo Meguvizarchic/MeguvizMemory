@@ -14,9 +14,38 @@
 #include <new>
 
 namespace {
+struct UploadPool {
+    mgmem_ahb_upload *slots[4]{};
+    std::size_t count = 0;
+    ~UploadPool() noexcept {
+        for (std::size_t i = 0; i < count; ++i) delete slots[i];
+    }
+};
+UploadPool &upload_pool() noexcept {
+    thread_local UploadPool pool;
+    return pool;
+}
+mgmem_ahb_upload *acquire_upload() noexcept {
+    auto &pool = upload_pool();
+    if (pool.count) {
+        auto *p = pool.slots[--pool.count];
+        *p = mgmem_ahb_upload{};
+        return p;
+    }
+    return new (std::nothrow) mgmem_ahb_upload{};
+}
 void destroy(mgmem_ahb_upload *p) noexcept {
+    if (!p) return;
     if (p->producer_fd >= 0) mgmem_upload_platform_close_fd(p->producer_fd);
     mgmem_upload_platform_discard(p->platform);
+    if (p->phase != MGMEM_UPLOAD_QUARANTINED) {
+        auto &pool = upload_pool();
+        if (pool.count < 4) {
+            *p = mgmem_ahb_upload{};
+            pool.slots[pool.count++] = p;
+            return;
+        }
+    }
     delete p;
 }
 bool valid(const mgmem_ahb_upload_desc &d) noexcept {
@@ -55,7 +84,7 @@ extern "C" mgmem_ahb_upload_result mgmem_ahb_upload_submit(const mgmem_ahb_uploa
     mgmem_ahb_upload_result result{};
     result.status = MGMEM_INVALID_ARGUMENT;
     if (!d || !valid(*d)) return result;
-    auto *p = new (std::nothrow) mgmem_ahb_upload{};
+    auto *p = acquire_upload();
     if (!p) { result.status = MGMEM_OUT_OF_MEMORY; return result; }
     p->write_lease = d->write_lease;
     result.status = mgmem_upload_platform_open(&p->platform, &result.platform_status);
@@ -70,12 +99,19 @@ extern "C" mgmem_ahb_upload_result mgmem_ahb_upload_submit(const mgmem_ahb_uploa
         return result;
     }
     p->phase = MGMEM_UPLOAD_CANCEL;
+    if (r.view.ready_fd < -1) {
+        result.status = MGMEM_PROVIDER_ERROR;
+        result.platform_status = -1;
+        p->phase = MGMEM_UPLOAD_QUARANTINED;
+        result.pending = p; result.phase = p->phase;
+        return result;
+    }
     const int ready = mgmem_upload_platform_wait(r.view.ready_fd, d->ready_timeout_ms);
-    if (ready < 0 || ready == 2 || r.view.ready_fd < -1) {
+    if (ready < 0 || ready == 2) {
         /* A terminal error or unverifiable input fence cannot be returned to a
          * Compute path that might interpret a signal as successful content. */
         result.status = MGMEM_PROVIDER_ERROR;
-        result.platform_status = ready == 2 ? 2 : -1;
+        result.platform_status = ready;
         p->phase = MGMEM_UPLOAD_QUARANTINED;
         result.pending = p; result.phase = p->phase;
         return result;
@@ -84,7 +120,10 @@ extern "C" mgmem_ahb_upload_result mgmem_ahb_upload_submit(const mgmem_ahb_uploa
         r.view.width != d->width || r.view.height != d->height) {
         result.status = ready == 1 ? MGMEM_TIMEOUT : MGMEM_UNSUPPORTED;
         const auto cancelled = cancel_before_submit(p, &result.compute_status);
-        if (cancelled != MGMEM_OK) { result.pending = p; result.phase = p->phase; }
+        if (cancelled != MGMEM_OK) {
+            if (p->phase == MGMEM_UPLOAD_QUARANTINED) result.status = MGMEM_PROVIDER_ERROR;
+            result.pending = p; result.phase = p->phase;
+        }
         return result;
     }
     /* From here even target binding can change the AHB. Never cancel it on
@@ -106,6 +145,7 @@ extern "C" mgmem_ahb_upload_result mgmem_ahb_upload_submit(const mgmem_ahb_uploa
 }
 
 extern "C" mgmem_status mgmem_ahb_upload_retry(mgmem_ahb_upload *p, int32_t *compute) {
+    if (compute) *compute = 0;
     if (!p || !compute) return MGMEM_INVALID_ARGUMENT;
     if (p->phase == MGMEM_UPLOAD_FAIL_NOTIFY && p->guarded_published)
         return notify_guard_failure(p, compute);
@@ -131,8 +171,9 @@ extern "C" mgmem_status mgmem_ahb_upload_wait(mgmem_ahb_upload **input, int32_t 
             if (waited == 1 || waited == 2) return MGMEM_TIMEOUT;
             if (waited != 0) {
                 /* Wait's generic error also includes unverifiable status.
-                 * Probe can distinguish a confirmed negative producer status. */
-                const int failure = p->guarded_published && timeout_ms != 0
+                 * Probe can distinguish a confirmed negative producer status;
+                 * skip re-probing when wait already confirmed -2. */
+                const int failure = p->guarded_published && timeout_ms != 0 && waited != -2
                     ? mgmem_upload_platform_probe(p->producer_fd) : waited;
                 if (p->guarded_published && failure == -2) {
                     int32_t compute = 0;
@@ -187,6 +228,7 @@ extern "C" mgmem_status mgmem_ahb_upload_wait(mgmem_ahb_upload **input, int32_t 
 }
 
 extern "C" mgmem_status mgmem_ahb_upload_cancel(mgmem_ahb_upload **input, int32_t *compute) {
+    if (compute) *compute = 0;
     if (!input || !*input || !compute) return MGMEM_INVALID_ARGUMENT;
     auto *p = *input;
     if (p->phase != MGMEM_UPLOAD_CANCEL) return MGMEM_BUSY;
@@ -196,5 +238,5 @@ extern "C" mgmem_status mgmem_ahb_upload_cancel(mgmem_ahb_upload **input, int32_
 }
 
 extern "C" uint32_t mgmem_ahb_upload_phase(const mgmem_ahb_upload *p) {
-    return p ? p->phase : MGMEM_UPLOAD_NONE;
+    return p ? p->phase : static_cast<uint32_t>(MGMEM_UPLOAD_NONE);
 }

@@ -9,9 +9,11 @@
 #include <mgmem/memory.hpp>
 
 #include <atomic>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <thread>
 #include <type_traits>
 #include <utility>
@@ -447,16 +449,97 @@ void test_scoped_borrow_keeps_domain_alive(uint32_t mode) {
         CHECK(provider.address == nullptr);
     }
 }
+template<class Wrapper>
+void self_move_assign(Wrapper &wrapper) {
+    Wrapper &alias = wrapper;
+    wrapper = std::move(alias);
+}
+
+void test_move_and_boundary_guards() {
+    Provider first_provider, second_provider;
+    auto first_table = first_provider.table();
+    auto second_table = second_provider.table();
+    {
+        mgmem::domain first, second;
+        CHECK(mgmem::domain::create_system(256, first, &first_table) == MGMEM_OK);
+        CHECK(mgmem::domain::create_system(256, second, &second_table) == MGMEM_OK);
+        self_move_assign(first);
+        CHECK(first && first_provider.released == 0);
+        first = std::move(second);
+        CHECK(first && !second && first_provider.released == 1 && second_provider.released == 0);
+    }
+    CHECK(second_provider.released == 1);
+
+    mgmem::domain domain;
+    CHECK(mgmem::domain::create_arena(1024, 256, domain) == MGMEM_OK);
+    mgmem::owned_allocation rejected;
+    CHECK(domain.allocate(16, 0, rejected) == MGMEM_INVALID_ARGUMENT && !rejected);
+    CHECK(domain.allocate(16, 3, rejected) == MGMEM_INVALID_ARGUMENT && !rejected);
+    for (const uint64_t small_align : {uint64_t{1}, uint64_t{2}, uint64_t{4}}) {
+        mgmem::owned_allocation small_owner;
+        CHECK(domain.allocate(16, small_align, small_owner) == MGMEM_OK && small_owner);
+        CHECK(small_owner.release() == MGMEM_OK);
+    }
+    mgmem::owned_allocation a, b;
+    CHECK(domain.allocate(64, 16, a) == MGMEM_OK);
+    CHECK(domain.allocate(32, 16, b) == MGMEM_OK);
+    self_move_assign(a);
+    CHECK(a && a.size_bytes() == 64);
+    a = std::move(b);
+    CHECK(a && !b && a.size_bytes() == 32);
+    CHECK(a.with_write([](void *&&data, uint64_t &&bytes) {
+        CHECK(data && bytes == 32);
+        std::memset(data, 0x3c, static_cast<size_t>(bytes));
+    }) == MGMEM_OK);
+    CHECK(a.with_read([](const void *&&data, uint64_t &&bytes) -> mgmem_status {
+        CHECK(data && bytes == 32);
+        for (uint64_t i = 0; i < bytes; ++i)
+            CHECK(static_cast<const unsigned char *>(data)[i] == 0x3c);
+        return MGMEM_OK;
+    }) == MGMEM_OK);
+    mgmem::borrow view_a, view_b, invalid_view;
+    CHECK(a.acquire_borrow(0, 16, 2, invalid_view) == MGMEM_INVALID_ARGUMENT && !invalid_view);
+    CHECK(a.acquire_borrow(0, 16, MGMEM_READ, view_a) == MGMEM_OK);
+    CHECK(a.acquire_borrow(16, 16, MGMEM_READ, view_b) == MGMEM_OK);
+    self_move_assign(view_a);
+    CHECK(view_a && view_a.size_bytes() == 16);
+    view_a = std::move(view_b);
+    CHECK(view_a && !view_b && view_a.size_bytes() == 16);
+    CHECK(view_a.release() == MGMEM_OK);
+    CHECK(a.release() == MGMEM_OK);
+    CHECK(domain.set_budget(0) == MGMEM_OK);
+    CHECK(domain.allocate(16, rejected) == MGMEM_OUT_OF_BUDGET && !rejected);
+    CHECK(domain.trim() == MGMEM_OK);
+    mgmem_snapshot_v1 state{};
+    CHECK(domain.snapshot(state) == MGMEM_OK && state.backing_bytes == 0 && state.budget_bytes == 0);
+    CHECK(domain.begin_close() == MGMEM_OK);
+    CHECK(domain.drain(std::numeric_limits<uint64_t>::max()) == MGMEM_OVERFLOW);
+    CHECK(domain.collect() == MGMEM_OK && domain.drain(0) == MGMEM_OK);
+}
 } // namespace
 
 static_assert(!std::is_copy_constructible<mgmem::domain>::value, "domain must be move-only");
+static_assert(!std::is_copy_assignable<mgmem::domain>::value, "domain must be move-only");
 static_assert(!std::is_copy_constructible<mgmem::owned_allocation>::value, "owner must be move-only");
+static_assert(!std::is_copy_assignable<mgmem::owned_allocation>::value, "owner must be move-only");
 static_assert(!std::is_copy_constructible<mgmem::borrow>::value, "borrow must be move-only");
+static_assert(!std::is_copy_assignable<mgmem::borrow>::value, "borrow must be move-only");
 static_assert(std::is_nothrow_move_constructible<mgmem::domain>::value, "domain move is noexcept");
+static_assert(std::is_nothrow_move_assignable<mgmem::domain>::value, "domain move assign is noexcept");
+static_assert(std::is_nothrow_destructible<mgmem::domain>::value, "domain destructor is noexcept");
 static_assert(std::is_nothrow_move_constructible<mgmem::owned_allocation>::value, "owner move is noexcept");
+static_assert(std::is_nothrow_move_assignable<mgmem::owned_allocation>::value, "owner move assign is noexcept");
+static_assert(std::is_nothrow_destructible<mgmem::owned_allocation>::value, "owner destructor is noexcept");
 static_assert(std::is_nothrow_move_constructible<mgmem::borrow>::value, "borrow move is noexcept");
+static_assert(std::is_nothrow_move_assignable<mgmem::borrow>::value, "borrow move assign is noexcept");
+static_assert(std::is_nothrow_destructible<mgmem::borrow>::value, "borrow destructor is noexcept");
 static_assert(std::is_same<decltype(std::declval<const mgmem::borrow &>().data()), const void *>::value,
               "read access must be const");
+static_assert(std::is_same<decltype(std::declval<const mgmem::borrow &>().write_data()), void *>::value,
+              "write access must be mutable");
+static_assert(sizeof(void *) != 8 || (sizeof(mgmem::detail::domain_state) == 64 &&
+              alignof(mgmem::detail::domain_state) == alignof(void *)),
+              "domain_state must be padded to 64 bytes without over-alignment");
 
 int main() {
     test_borrow_outlives_wrappers(MGMEM_SYSTEM);
@@ -473,6 +556,7 @@ int main() {
     test_scoped_borrow(MGMEM_ARENA);
     test_scoped_borrow_keeps_domain_alive(MGMEM_SYSTEM);
     test_scoped_borrow_keeps_domain_alive(MGMEM_ARENA);
-    std::puts("{\"suite\":\"mgmem-cpp-raii\",\"cases\":14,\"status\":\"PASS\"}");
+    test_move_and_boundary_guards();
+    std::puts("{\"suite\":\"mgmem-cpp-raii\",\"cases\":15,\"status\":\"PASS\"}");
     return 0;
 }

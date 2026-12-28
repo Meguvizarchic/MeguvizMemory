@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(MeguvizMemoryComputeReadBridge LANGUAGES CXX)
+project(MeguvizMemoryComputeReadBridge VERSION 1.2.2 LANGUAGES CXX)
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 
@@ -8,6 +8,9 @@ find_package(MeguvizMemory CONFIG REQUIRED)
 find_package(MeguvizCompute CONFIG REQUIRED)
 add_library(mgmem_compute_read_bridge STATIC src/compute_read_bridge.cpp)
 target_compile_features(mgmem_compute_read_bridge PUBLIC cxx_std_17)
+target_compile_options(mgmem_compute_read_bridge PRIVATE
+  "$<$<CXX_COMPILER_ID:MSVC>:/W4;/permissive-;/utf-8>"
+  "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
 target_include_directories(mgmem_compute_read_bridge PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
@@ -30,6 +33,9 @@ int main() { return (int)mgmem_import_external_arena_checked_v1(nullptr, nullptr
     # A separate archive preserves the legacy bridge's link-time dependencies.
     add_library(mgmem_compute_arena_read_bridge STATIC src/compute_arena_read_bridge.cpp)
     target_compile_features(mgmem_compute_arena_read_bridge PUBLIC cxx_std_17)
+    target_compile_options(mgmem_compute_arena_read_bridge PRIVATE
+      "$<$<CXX_COMPILER_ID:MSVC>:/W4;/permissive-;/utf-8>"
+      "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
     target_link_libraries(mgmem_compute_arena_read_bridge PUBLIC mgmem_compute_read_bridge)
     set_target_properties(mgmem_compute_arena_read_bridge PROPERTIES EXPORT_NAME arena_read_bridge CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON)
     add_library(MeguvizMemoryComputeReadBridge::arena_read_bridge ALIAS mgmem_compute_arena_read_bridge)
@@ -47,7 +53,7 @@ configure_package_config_file(cmake/MeguvizMemoryComputeReadBridgeConfig.cmake.i
   ${CMAKE_CURRENT_BINARY_DIR}/MeguvizMemoryComputeReadBridgeConfig.cmake
   INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/MeguvizMemoryComputeReadBridge)
 write_basic_package_version_file(${CMAKE_CURRENT_BINARY_DIR}/MeguvizMemoryComputeReadBridgeConfigVersion.cmake
-  VERSION 1.2.2 COMPATIBILITY SameMajorVersion)
+  VERSION ${PROJECT_VERSION} COMPATIBILITY SameMajorVersion)
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/MeguvizMemoryComputeReadBridgeConfig.cmake
   ${CMAKE_CURRENT_BINARY_DIR}/MeguvizMemoryComputeReadBridgeConfigVersion.cmake
   DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/MeguvizMemoryComputeReadBridge)

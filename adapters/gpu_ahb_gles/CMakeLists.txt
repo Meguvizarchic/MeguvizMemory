@@ -11,6 +11,9 @@ if(ANDROID)
   find_package(MeguvizMemoryGpuAhbBridge CONFIG REQUIRED)
   add_library(mgmem_ahb_gles_upload STATIC src/ahb_upload.cpp src/platform_gl.cpp src/platform_fd_android.cpp)
   target_compile_features(mgmem_ahb_gles_upload PUBLIC cxx_std_17)
+  target_compile_options(mgmem_ahb_gles_upload PRIVATE
+    "$<$<CXX_COMPILER_ID:MSVC>:/W4;/permissive-;/utf-8>"
+    "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
   target_include_directories(mgmem_ahb_gles_upload PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
@@ -43,6 +46,9 @@ int main() { uint64_t g=0; return mgc_android_set_guarded_producer_fence(nullptr
     endif()
     add_library(mgmem_ahb_gles_guarded STATIC src/ahb_upload_guarded.cpp)
     target_compile_features(mgmem_ahb_gles_guarded PUBLIC cxx_std_17)
+    target_compile_options(mgmem_ahb_gles_guarded PRIVATE
+      "$<$<CXX_COMPILER_ID:MSVC>:/W4;/permissive-;/utf-8>"
+      "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
     target_compile_definitions(mgmem_ahb_gles_guarded PRIVATE MGMEM_GUARDED_REQUIRE_SDK_ENUMS)
     target_include_directories(mgmem_ahb_gles_guarded PUBLIC
       $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -67,6 +73,9 @@ else()
   enable_testing()
   add_executable(mgmem_ahb_upload_tests tests/ahb_upload_tests.cpp src/ahb_upload.cpp)
   target_compile_features(mgmem_ahb_upload_tests PRIVATE cxx_std_17)
+  target_compile_options(mgmem_ahb_upload_tests PRIVATE
+    "$<$<CXX_COMPILER_ID:MSVC>:/W4;/permissive-;/utf-8>"
+    "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
   target_include_directories(mgmem_ahb_upload_tests PRIVATE include src ../compute_gpu_ahb/include ../../include)
   add_test(NAME ahb_upload_flow COMMAND mgmem_ahb_upload_tests)
   foreach(mode IN ITEMS quarantine fence hard cleanup retire cancel_release sizes ready_error producer_error ready_unverified producer_unverified)
@@ -74,6 +83,9 @@ else()
   endforeach()
   add_executable(mgmem_ahb_platform_tests tests/platform_gl_tests.cpp src/platform_gl.cpp)
   target_compile_features(mgmem_ahb_platform_tests PRIVATE cxx_std_17)
+  target_compile_options(mgmem_ahb_platform_tests PRIVATE
+    "$<$<CXX_COMPILER_ID:MSVC>:/W4;/permissive-;/utf-8>"
+    "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
   target_compile_definitions(mgmem_ahb_platform_tests PRIVATE MGMEM_AHB_GLES_TESTING)
   target_link_libraries(mgmem_ahb_platform_tests PRIVATE Threads::Threads)
   target_include_directories(mgmem_ahb_platform_tests PRIVATE tests/fake include src ../compute_gpu_ahb/include ../../include)
@@ -82,10 +94,16 @@ else()
   endforeach()
   add_executable(mgmem_ahb_fd_tests tests/platform_fd_tests.cpp src/platform_fd_android.cpp)
   target_compile_features(mgmem_ahb_fd_tests PRIVATE cxx_std_17)
+  target_compile_options(mgmem_ahb_fd_tests PRIVATE
+    "$<$<CXX_COMPILER_ID:MSVC>:/W4;/permissive-;/utf-8>"
+    "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
   target_include_directories(mgmem_ahb_fd_tests PRIVATE tests/fake include src ../compute_gpu_ahb/include ../../include)
   add_test(NAME ahb_fd_status COMMAND mgmem_ahb_fd_tests)
   add_executable(mgmem_sync_file_wait_tests tests/sync_file_wait_tests.cpp)
   target_compile_features(mgmem_sync_file_wait_tests PRIVATE cxx_std_17)
+  target_compile_options(mgmem_sync_file_wait_tests PRIVATE
+    "$<$<CXX_COMPILER_ID:MSVC>:/W4;/permissive-;/utf-8>"
+    "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
   target_include_directories(mgmem_sync_file_wait_tests PRIVATE tests/fake)
   add_test(NAME sync_file_wait_deadline COMMAND mgmem_sync_file_wait_tests)
 endif()

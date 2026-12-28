@@ -87,6 +87,7 @@ public final class NativePressureBackend implements MemoryPressureAdapter.Backen
         }
         int status = -1;
         boolean returned = false;
+        boolean alreadyAccepted = false;
         try {
             status = nativeBeginClose(registration);
             returned = true;
@@ -95,14 +96,17 @@ public final class NativePressureBackend implements MemoryPressureAdapter.Backen
                 // An external unregister may already have completed and
                 // published its callback while this JNI call was in flight.
                 // Do not erase that independent confirmation on its return.
-                if (closePhase != CLOSE_ACCEPTED) {
+                if (closePhase == CLOSE_ACCEPTED) {
+                    alreadyAccepted = true;
+                } else {
                     if (!returned) closePhase = CLOSE_UNKNOWN;
                     else if (status == 0) closePhase = CLOSE_ACCEPTED;
                     else { closePhase = CLOSE_OPEN; closing.set(false); }
                 }
             }
         }
-        if (status != 0) throw new IllegalStateException("cleanup admission failed: " + status);
+        if (status != 0 && !(alreadyAccepted && status == 7))
+            throw new IllegalStateException("cleanup admission failed: " + status);
     }
     @Override public boolean awaitClosed(long timeoutMillis) {
         if (timeoutMillis < 0 || timeoutMillis > 60_000) throw new IllegalArgumentException("bounded timeout required");
@@ -130,11 +134,16 @@ public final class NativePressureBackend implements MemoryPressureAdapter.Backen
     // owner registry lets the last lease finish even after backend close.
     public LeaseProbe holdRetiringLeaseForDiagnostics(long bytes) {
         if (closing.get() || bytes <= 0) throw new IllegalStateException("backend closed or empty probe");
-        return new LeaseProbe(nativeHoldProbe(registration,bytes));
+        // Allocate the Java wrapper first so Java OOM cannot orphan a native probe.
+        LeaseProbe probe = new LeaseProbe();
+        long id = nativeHoldProbe(registration, bytes);
+        if (id <= 0) throw new IllegalStateException("probe admission failed");
+        probe.token = id;
+        return probe;
     }
     public static final class LeaseProbe implements AutoCloseable {
-        private long token;
-        private LeaseProbe(long token) { if (token <= 0) throw new IllegalStateException("probe admission failed"); this.token=token; }
+        private volatile long token;
+        private LeaseProbe() {}
         public synchronized boolean readable() { return token != 0 && nativeReadProbe(token); }
         @Override public synchronized void close() { if (token != 0) {nativeReleaseProbe(token);token=0;} }
     }

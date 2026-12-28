@@ -10,7 +10,13 @@
 
 using ImportChecked = mgmem_status (*)(mgmem_domain *, const mgmem_external_buffer_checked_v1 *, mgmem_handle_v1 *);
 
-mgmem_status mgmem_compute_import_read_impl(
+#if defined(__GNUC__)
+#define MGMEM_COMPUTE_BRIDGE_INTERNAL __attribute__((visibility("hidden")))
+#else
+#define MGMEM_COMPUTE_BRIDGE_INTERNAL
+#endif
+
+MGMEM_COMPUTE_BRIDGE_INTERNAL mgmem_status mgmem_compute_import_read_impl(
     mgmem_domain *, MgcLease *, uint64_t, mgmem_compute_unmap_error_v1, void *,
     mgmem_handle_v1 *, int32_t *, ImportChecked);
 

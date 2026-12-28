@@ -30,6 +30,9 @@ int main() { int fd = -1; AHardwareBuffer *buffer = nullptr; MgcLeaseInfo info{}
   endif()
   add_library(mgmem_ahb_read_bridge STATIC src/ahb_read.cpp)
   target_compile_features(mgmem_ahb_read_bridge PUBLIC cxx_std_17)
+  target_compile_options(mgmem_ahb_read_bridge PRIVATE
+    "$<$<CXX_COMPILER_ID:MSVC>:/W4;/permissive-;/utf-8>"
+    "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
   target_include_directories(mgmem_ahb_read_bridge PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
@@ -54,6 +57,9 @@ else()
   get_target_property(compute_headers MeguvizCompute::core INTERFACE_INCLUDE_DIRECTORIES)
   add_executable(mgmem_ahb_host_tests tests/ahb_host_tests.cpp src/ahb_read.cpp)
   target_compile_features(mgmem_ahb_host_tests PRIVATE cxx_std_17)
+  target_compile_options(mgmem_ahb_host_tests PRIVATE
+    "$<$<CXX_COMPILER_ID:MSVC>:/W4;/permissive-;/utf-8>"
+    "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
   target_compile_definitions(mgmem_ahb_host_tests PRIVATE MGMEM_AHB_TESTING)
   target_include_directories(mgmem_ahb_host_tests PRIVATE tests/fake include ${compute_headers})
   target_link_libraries(mgmem_ahb_host_tests PRIVATE MeguvizMemory::mgmem)

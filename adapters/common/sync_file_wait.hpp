@@ -16,8 +16,27 @@
 #include <linux/sync_file.h>
 #include <poll.h>
 #include <sys/ioctl.h>
+#include <unistd.h>
+#if !defined(_WIN32)
+#include <fcntl.h>
+#endif
 
 namespace mgmem_detail {
+inline void close_fd(int fd) noexcept {
+    if (fd >= 0) (void)::close(fd);
+}
+
+#if !defined(_WIN32)
+inline int dup_fd_cloexec(int fd) noexcept {
+    if (fd < 0) return -1;
+#if defined(F_DUPFD_CLOEXEC)
+    return ::fcntl(fd, F_DUPFD_CLOEXEC, 0);
+#else
+    return ::dup(fd);
+#endif
+}
+#endif
+
 /* Legacy Android sync UAPI predates Linux 4.7. Fixed header and ioctl number
  * match AOSP libsync; the kernel may append point records. */
 struct legacy_fence_info { uint32_t length; char name[32]; int32_t status; };
@@ -37,12 +56,14 @@ int sync_file_probe_impl(int fd, Ioctl inspect) noexcept {
     if (fd < -1) return -1;
     if (fd == -1) return 0;
     sync_file_info info{};
+    errno = 0;
     if (inspect(fd, SYNC_IOC_FILE_INFO, &info) == 0)
         return info.status == 1 ? 0 : info.status == 0 ? 1 : info.status < 0 ? -2 : -1;
     if (errno == EINTR) return 2;
     if (errno != ENOTTY) return -1;
     legacy_fence_buffer legacy{};
     legacy.header.length = sizeof(legacy);
+    errno = 0;
     if (inspect(fd, legacy_info_ioctl, &legacy) != 0)
         return errno == EINTR ? 2 : -1;
     if (legacy.header.length < sizeof(legacy.header) || legacy.header.length > sizeof(legacy)) return -1;
@@ -63,16 +84,18 @@ template<class Now, class Poll, class Ioctl>
 int sync_file_wait_impl(int fd, int timeout_ms, Now now, Poll poll_once, Ioctl inspect) noexcept {
     if (fd < -1 || timeout_ms < -1) return -1;
     if (fd == -1) return 0;
-    using clock = std::chrono::steady_clock;
-    const auto deadline = timeout_ms >= 0 ? now() + std::chrono::milliseconds(timeout_ms) : clock::time_point::max();
+    using time_point = decltype(now());
+    const auto deadline = timeout_ms >= 0 ? now() + std::chrono::milliseconds(timeout_ms) : time_point::max();
     int remaining = timeout_ms;
     for (;;) {
         pollfd p{fd, POLLIN, 0};
+        errno = 0;
         const int rc = poll_once(&p, 1, remaining);
         if (rc > 0) {
             if (!(p.revents & POLLIN) || (p.revents & (POLLERR | POLLNVAL))) return -1;
             for (;;) {
                 sync_file_info info{};
+                errno = 0;
                 const int result = inspect(fd, SYNC_IOC_FILE_INFO, &info);
                 if (result == 0) return info.status == 1 ? 0 : info.status < 0 ? -2 : -1;
                 if (errno == EINTR) {
@@ -85,6 +108,7 @@ int sync_file_wait_impl(int fd, int timeout_ms, Now now, Poll poll_once, Ioctl i
             for (;;) {
                 legacy_fence_buffer info{};
                 info.header.length = sizeof(info);
+                errno = 0;
                 const int result = inspect(fd, legacy_info_ioctl, &info);
                 if (result == 0) {
                     if (info.header.length < sizeof(info.header) || info.header.length > sizeof(info)) return -1;
@@ -108,7 +132,7 @@ int sync_file_wait_impl(int fd, int timeout_ms, Now now, Poll poll_once, Ioctl i
 inline int sync_file_wait(int fd, int timeout_ms) noexcept {
     return sync_file_wait_impl(fd, timeout_ms,
         [] { return std::chrono::steady_clock::now(); },
-        [](pollfd *p, int count, int timeout) { return ::poll(p, count, timeout); },
+        [](pollfd *p, int count, int timeout) { return ::poll(p, static_cast<nfds_t>(count), timeout); },
         [](int value, unsigned long request, void *data) { return ::ioctl(value, request, data); });
 }
 }

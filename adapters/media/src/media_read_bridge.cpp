@@ -8,11 +8,18 @@
 
 #include <mgmem/media_read_bridge.h>
 #include <meguviz/media.h>
+#include "../../common/compute_status.hpp"
 
 using ImportRead = mgmem_status (*)(mgmem_domain *, MgcLease *, uint64_t,
     mgmem_compute_unmap_error_v1, void *, mgmem_handle_v1 *, int32_t *);
 
-mgmem_status mgmem_media_import_read_impl(
+#if defined(__GNUC__)
+#define MGMEM_MEDIA_BRIDGE_INTERNAL __attribute__((visibility("hidden")))
+#else
+#define MGMEM_MEDIA_BRIDGE_INTERNAL
+#endif
+
+MGMEM_MEDIA_BRIDGE_INTERNAL mgmem_status mgmem_media_import_read_impl(
     mgmem_domain *domain, MgmFrame *frame, uint64_t external_id,
     mgmem_compute_unmap_error_v1 on_unmap_error, void *error_context,
     mgmem_handle_v1 *out, int32_t *out_media_status, ImportRead import_read) {
@@ -27,6 +34,14 @@ mgmem_status mgmem_media_import_read_impl(
     const MgcStatus status = mgm_frame_describe(frame, &desc);
     if (status != MGC_SUCCESS) {
         *out_media_status = status;
+        mgm_frame_release(frame);
+        return mgmem_detail::translate_compute_status(status);
+    }
+    if (!mgmem_detail::valid_compute_header(desc.header, sizeof(MgmFrameDesc))) {
+        mgm_frame_release(frame);
+        return MGMEM_UNSUPPORTED;
+    }
+    if (!desc.content) {
         mgm_frame_release(frame);
         return MGMEM_PROVIDER_ERROR;
     }

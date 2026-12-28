@@ -8,6 +8,7 @@
 
 #include <mgmem/gpu_ahb.h>
 #include <meguviz/compute_android.h>
+#include "../../common/compute_status.hpp"
 #include <new>
 
 #if defined(MGMEM_GPU_AHB_TESTING)
@@ -16,7 +17,6 @@ extern "C" void mgmem_gpu_test_close(int);
 extern "C" int mgmem_gpu_test_wait(int, int);
 #else
 #include "../../common/sync_file_wait.hpp"
-#include <unistd.h>
 #endif
 
 struct mgmem_gpu_ahb {
@@ -38,7 +38,7 @@ int copy_fd(int fd) noexcept {
 #if defined(MGMEM_GPU_AHB_TESTING)
     return mgmem_gpu_test_dup(fd);
 #else
-    return dup(fd);
+    return mgmem_detail::dup_fd_cloexec(fd);
 #endif
 }
 void close_fd(int fd) noexcept {
@@ -46,27 +46,17 @@ void close_fd(int fd) noexcept {
 #if defined(MGMEM_GPU_AHB_TESTING)
     mgmem_gpu_test_close(fd);
 #else
-    (void)close(fd);
+    mgmem_detail::close_fd(fd);
 #endif
 }
 int wait_fd(int fd, int timeout_ms) noexcept {
-    if (fd < 0) return 0;
+    if (fd == -1) return 0;
+    if (fd < -1) return -1;
 #if defined(MGMEM_GPU_AHB_TESTING)
     return mgmem_gpu_test_wait(fd, timeout_ms);
 #else
     return mgmem_detail::sync_file_wait(fd, timeout_ms);
 #endif
-}
-mgmem_status translate(MgcStatus status) noexcept {
-    switch (status) {
-    case MGC_SUCCESS: return MGMEM_OK;
-    case MGC_INVALID_ARGUMENT: return MGMEM_INVALID_ARGUMENT;
-    case MGC_BUSY: case MGC_BACKPRESSURE: return MGMEM_BUSY;
-    case MGC_OUT_OF_MEMORY: return MGMEM_OUT_OF_MEMORY;
-    case MGC_TIMEOUT: return MGMEM_TIMEOUT;
-    case MGC_UNSUPPORTED_ABI: case MGC_UNSUPPORTED_CAPABILITY: return MGMEM_UNSUPPORTED;
-    default: return MGMEM_PROVIDER_ERROR;
-    }
 }
 mgmem_status finish(mgmem_gpu_ahb **pending) noexcept {
     auto *p = *pending;
@@ -95,15 +85,22 @@ extern "C" mgmem_gpu_ahb_result mgmem_gpu_ahb_begin(mgmem_domain *domain,
     MgcLeaseInfo info{};
     info.header = MGC_HEADER_INIT(MgcLeaseInfo);
     result.compute_status = mgc_lease_info(lease, &info);
-    if (result.compute_status != MGC_SUCCESS) { result.status = translate(result.compute_status); return result; }
-    if (info.header.struct_size < sizeof(info) || info.header.abi_major != MGC_ABI_MAJOR ||
+    if (result.compute_status != MGC_SUCCESS) {
+        result.status = mgmem_detail::translate_compute_status(result.compute_status);
+        return result;
+    }
+    if (!mgmem_detail::valid_compute_header(info.header, sizeof(info)) ||
         info.access != MGC_ACCESS_WRITE || info.format != MGC_FORMAT_RGBA8 ||
         !info.width || !info.height || !info.capacity_bytes || info.byte_offset ||
-        info.byte_length != info.capacity_bytes) { result.status = MGMEM_UNSUPPORTED; return result; }
+        info.byte_length != info.capacity_bytes || info.row_stride_bytes < uint64_t(info.width) * 4) {
+        result.status = MGMEM_UNSUPPORTED;
+        return result;
+    }
     AHardwareBuffer *buffer = nullptr;
     result.compute_status = mgc_android_get_buffer(lease, &buffer);
     if (result.compute_status != MGC_SUCCESS || !buffer) {
-        result.status = result.compute_status == MGC_SUCCESS ? MGMEM_PROVIDER_ERROR : translate(result.compute_status);
+        result.status = result.compute_status == MGC_SUCCESS
+            ? MGMEM_PROVIDER_ERROR : mgmem_detail::translate_compute_status(result.compute_status);
         return result;
     }
     auto *p = new (std::nothrow) mgmem_gpu_ahb{};
@@ -114,7 +111,7 @@ extern "C" mgmem_gpu_ahb_result mgmem_gpu_ahb_begin(mgmem_domain *domain,
     mgc_lease_retain(lease);
     result.compute_status = mgc_android_release_to_external(lease, &p->ready_fd);
     if (result.compute_status != MGC_SUCCESS) {
-        result.status = translate(result.compute_status);
+        result.status = mgmem_detail::translate_compute_status(result.compute_status);
         if (result.compute_status != MGC_BUSY && result.compute_status != MGC_BACKPRESSURE) {
             // Compute may have issued an ownership transition before a hard
             // failure. Its public API does not prove physical retirement.
@@ -124,6 +121,12 @@ extern "C" mgmem_gpu_ahb_result mgmem_gpu_ahb_begin(mgmem_domain *domain,
             result.status = MGMEM_PROVIDER_ERROR;
             result.pending = p;
         }
+        return result;
+    }
+    if (p->ready_fd < -1) {
+        p->state = mgmem_gpu_ahb::uncertain;
+        result.status = MGMEM_PROVIDER_ERROR;
+        result.pending = p;
         return result;
     }
     result.status = MGMEM_OK;
@@ -138,7 +141,7 @@ extern "C" mgmem_status mgmem_gpu_ahb_publish(mgmem_gpu_ahb *p, int32_t fd, int3
     const int retained = fd < 0 ? -1 : copy_fd(fd);
     if (fd >= 0 && retained < 0) return MGMEM_PROVIDER_ERROR;
     *out = mgc_android_set_acquire_fence(p->lease, fd);
-    if (*out != MGC_SUCCESS) { close_fd(retained); return translate(*out); }
+    if (*out != MGC_SUCCESS) { close_fd(retained); return mgmem_detail::translate_compute_status(*out); }
     close_fd(p->ready_fd); p->ready_fd = -1;
     p->completion_fd = retained;
     p->state = mgmem_gpu_ahb::published;
@@ -161,7 +164,7 @@ extern "C" MGMEM_GUARD_PRIVATE mgmem_status mgmem_gpu_ahb_guard_register_interna
     const int retained = copy_fd(fd);
     if (retained < 0) return MGMEM_PROVIDER_ERROR;
     *out = register_guard(p->lease, fd, generation);
-    if (*out != MGC_SUCCESS) { close_fd(retained); return translate(*out); }
+    if (*out != MGC_SUCCESS) { close_fd(retained); return mgmem_detail::translate_compute_status(*out); }
     close_fd(p->ready_fd); p->ready_fd = -1;
     p->completion_fd = retained;
     p->guarded_source_fd = fd;
@@ -201,6 +204,6 @@ extern "C" mgmem_status mgmem_gpu_ahb_cancel(mgmem_gpu_ahb **pending, int32_t *o
     if (p->state == mgmem_gpu_ahb::uncertain) return MGMEM_PROVIDER_ERROR;
     if (p->state != mgmem_gpu_ahb::reserved) return MGMEM_BUSY;
     *out = mgc_android_set_acquire_fence(p->lease, p->ready_fd);
-    if (*out != MGC_SUCCESS) return translate(*out);
+    if (*out != MGC_SUCCESS) return mgmem_detail::translate_compute_status(*out);
     return finish(pending);
 }

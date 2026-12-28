@@ -14,7 +14,7 @@
 
 默认分配器只需检查外部导入和自定义 provider 的范围。导入外部缓冲仍须检查整个运行时的活动范围，避免同一片内存被重复管理。关闭时由调用方执行 `collect`，`drain` 等待域进入 `CLOSED` 或报告 provider 故障。[原生关闭顺序](INTEGRATION.md#关闭内存域)
 
-已有对照可按问题查阅。Java 传输测量比较了两端已有 lease 时的复制成本。Arena 报告区分同形、混合及小负载。设备报告记录 DEX 与图像的完整工作负载、样本数和停止条件。[Java 传输](../bench/LEASE_TRANSFER.md) · [Arena 查找](../bench/ARENA_LOOKUP.md) · [小负载](ARENA_SMALL_WORKLOAD.md) · [设备上的 DEX 和图像结果](DEVICE_V2_RESULTS.md)
+已有对照可按问题查阅。Java 传输测量比较了两端已有 lease 时的复制成本，Arena 基准区分同形、混合与小负载，其余历史阶段记录保存于 Git 历史中。[Java 传输](../bench/LEASE_TRANSFER.md) · [Arena 查找](../bench/ARENA_LOOKUP.md) · [工程状态](../STATE.md)
 
 需要 `mgmem_tlb_owned` 或 `mgmem_tlb_multi_arena` 时，在配置 CMake 时指定 `-DMGMEM_BUILD_BENCHMARKS=ON`。两个工具会随该构建一起安装。[多 Arena 诊断用法](../bench/TLB_MULTI_ARENA.md)
 
@@ -50,26 +50,25 @@ source.copyTo(destination, 0, 0, byteCount);
 OPEN通知省略。重复16组完整wall P50比0.7903–0.8999；System单域reverse/shuffled
 比0.4987–0.6611。部分一次性worker、legacy与多域forward仍有反向，首次数组峰值
 不变，完整保存。C++可用 `domain.with_allocation(bytes, callback)` 同步一行使用，
-自动归还owner/WRITE lease；异步仍显式持有lease。
-[当前实现与全部取舍](ADAPTIVE_METADATA_OPTIMIZATION.md)。
+自动归还owner/WRITE lease；异步仍显式持有lease（详细历史记录保存在 Git 提交历史中）。
 
 ## 历史 mixed 优化与小负载限制（e92e777）
 
 当前已采用两表内联/平坦存储与稳定登记节点引用的组合。以 `a1bf94c` 为基线，
 组合轮 tiny fixed/mixed workflow P50 比0.8452/0.8886，各8/8改善；System
 reverse/shuffled主要组为0.4236–0.6034。一次性部分held完整时段、single尾部和
-扩容峰值仍有代价。[当前实现与全部取舍](HANDLE_TABLE_OPTIMIZATION.md)。
+扩容峰值仍有代价（详细历史记录保存在 Git 提交历史中）。
 
 历史小负载轮已完成固定成本拆分与单 lease 节点复用结构实验。重复 stream 的
-完整生命周期有改善，但 System/held/单次反向代价仍在，候选未切换默认核心。
-当时主线保持 `40c7b1f`；[历史诊断、实现与全部取舍](ARENA_SMALL_WORKLOAD.md)。
+完整生命周期有改善，但 System/held/单次反向代价仍在，候选未切换默认核心，
+当时主线保持 `40c7b1f`。
 
 此前 `40c7b1f` 仅采用请求支配关系下的查找下界复用。该轮独立八对中，main mixed 1/4 线程
 allocation P50 比为 0.6604/0.4951，workflow 比为 0.8966/0.7610；tiny fixed
 workflow 仍有 1.0268 倍、约 +10.55 ns/op 的配对代价。通知和 map 提示没有
 进入当前源码。1248 个进程的三批结果分别保留，不混池；新增真正单块的
 prepared-single profile，不把原有 2～4 块 tiny 当作单块。
-[历史采用决定与限制](ARENA_MIXED_OPTIMIZATION.md)。该轮尚未证实小负载收益，当前组合结果见上。
+该轮尚未证实小负载收益，当前组合结果见上。
 
 ## 第一轮研究结论
 
@@ -92,7 +91,7 @@ prepared-single profile，不把原有 2～4 块 tiny 当作单块。
 
 首次小容量轮中混合 allocation 比1.64310；独立预声明确认轮增加预热和测量，未稳定复现该退化，但 mixed workflow P50 比仍为1.01767，后半组尾部变慢。全部轮次保留，不承诺无回归。小容量实际为同形2块、混合4块，尚未测真实单块。CPU/频率和其他活动未隔离；这些是合成探索，无产品或 Android 性能资格。
 
-[lease证据](../artifacts/lease-transfer-20261109/host.json) · [Arena全轮次证据](../artifacts/arena-lookup-20261109/host.json)。
+原始配对 JSON 历史证据保存在 Git 提交历史中；复现方法见 [Java 传输](../bench/LEASE_TRANSFER.md) 与 [Arena 查找](../bench/ARENA_LOOKUP.md)。
 
 ## 下一轮研究队列
 
@@ -133,9 +132,7 @@ ticket 不变，只在 guarded ON 构建中出现 4 B 的 producer wake 探针�
 `operator new` 次数 0 增量、请求字节每批 −3584 B（8 session/16 resource）。host
 harness 不覆盖 Android eventfd/poll 路径，该路径只经过 arm64-v8a Vulkan guarded
 ON/OFF 交叉编译。
-证据在本地忽略目录 `build/pack-fence-opt2-20261117/final-evidence-r2.json`，同目录另有
-`apply-manifest-final.json`、`review-final.patch`；公开结论以本页和提交 `bbbf529`
-为准。
+原始本机回执与补丁未提交进公开仓库，公开结论以本页和提交 `bbbf529` 为准。
 
 ## Memory 侧 2026-11-17 的实现和待办
 
@@ -147,8 +144,8 @@ ON/OFF 交叉编译。
    重叠，releasing 本来就被跳过），custom provider 与 import 仍全量检查。另加
    `range_spares` 复用已 drop 节点，稳态不在 `range_mutex` 内分配。A/B（同机、96 进程、
    12 组矩阵：domain 1/32 × forward/reverse/shuffled × 1/4 线程）preparation p50 比例
-   0.11–0.15，release 0.78–0.99，workflow 0.16–0.26，无反向组。证据见
-   `build/pack-fence-opt2-20261117/m1-claim-ab-full/receipt.json`。
+   0.11–0.15，release 0.78–0.99，workflow 0.16–0.26，无反向组（原始本机回执未入库，
+   可通过 `bench/claim_release` 同口径复现）。
 2. **已实现（2026-11-17，仅 `active_probes`）**：`adapters/android/native/pressure_jni.cpp`
    的 `Holder` 增加 `probe_mutex`/`probe_changed`，`Probe` 析构在释放后通知；reaper 用
    `wait_for(predicate, 25 ms 兜底)` 等待 `active_probes` 归零，去掉固定 25 ms 定时器。
@@ -168,7 +165,7 @@ Android 本轮 tiny mixed 的 allocation P50 四对均变慢，应优先检查�
 
 保留已选 shape 的候选已实现并单独验证；阶段变化 A→长串 B 且不触发 provider 的反例出现明显退化，因此否决。随后减少提示写入的候选也未证明总体改善，两个补丁和全部结果均保留，主线缓存策略未改。
 
-后续稳定登记节点引用 v2 虽在逆序／打散释放中降低完整流程耗时，arm64 Arena mixed 四线程 workflow 配对比仍为 1.378，tiny fixed 为 1.420。主线继续保留 token 查找；候选存于实验分支，不引入默认开关。宿主 v1、v2 和 arm64 v2 各 160 进程分别独立审计，不混池；并发 mixed 的峰值 backing 差异也保留，不能将全部代价归因于索引指令。见[采用决定及限制](CLAIM_REFERENCE_EXPERIMENT.md)与[完整证据索引](../artifacts/claim-release-20261109/decision.json)。
+后续稳定登记节点引用 v2 虽在逆序／打散释放中降低完整流程耗时，arm64 Arena mixed 四线程 workflow 配对比仍为 1.378，tiny fixed 为 1.420。主线继续保留 token 查找；候选存于实验分支，不引入默认开关。宿主 v1、v2 和 arm64 v2 各 160 进程分别独立审计，不混池；并发 mixed 的峰值 backing 差异也保留，不能将全部代价归因于索引指令（历史采用决定与原始证据保存在 Git 提交历史中）。
 
 方向参考[LLVM BumpPtrAllocator源码](https://github.com/llvm/llvm-project/blob/main/llvm/include/llvm/Support/Allocator.h)与[mimalloc原论文](https://www.microsoft.com/en-us/research/wp-content/uploads/2019/06/mimalloc-tr-v1.pdf)的简短快路径与维护组织；没有移植它们不同的释放和预算语义。
 

@@ -1,7 +1,7 @@
 @PACKAGE_INIT@
 include(CMakeFindDependencyMacro)
-find_dependency(MeguvizMemory CONFIG REQUIRED)
-find_dependency(MeguvizCompute CONFIG REQUIRED)
+find_dependency(MeguvizMemory CONFIG)
+find_dependency(MeguvizCompute CONFIG)
 include(CheckCXXSourceCompiles)
 set(_host_bridge_saved_libraries "${CMAKE_REQUIRED_LIBRARIES}")
 set(CMAKE_REQUIRED_LIBRARIES MeguvizCompute::core)

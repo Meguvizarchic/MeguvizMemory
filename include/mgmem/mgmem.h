@@ -217,9 +217,17 @@ MGMEM_API uint32_t mgmem_abi_version_v1(void); /* major << 16 | minor */
 /* Deliberately excludes JNI, special placement, page hints and hardware claims. */
 MGMEM_API uint64_t mgmem_capabilities_v1(void);
 MGMEM_API uint64_t mgmem_runtime_origin_v1(void);
+/* Checked arithmetic zeroes *out before checking inputs; NULL out returns
+ * INVALID_ARGUMENT. checked_round_up rejects zero or non-power-of-two
+ * alignment with INVALID_ARGUMENT, accepts bytes == 0 (returning OK with 0),
+ * and returns OVERFLOW on wrap. */
 MGMEM_API mgmem_status mgmem_checked_mul_v1(uint64_t a, uint64_t b, uint64_t *out);
 MGMEM_API mgmem_status mgmem_checked_round_up_v1(uint64_t bytes, uint64_t alignment, uint64_t *out);
 MGMEM_API mgmem_status mgmem_domain_create_v1(const mgmem_domain_options_v1 *options, mgmem_domain **out);
+/* Rejects bytes == 0 or non-power-of-two alignment with INVALID_ARGUMENT and
+ * values exceeding SIZE_MAX with OVERFLOW. Alignments below sizeof(void *) are
+ * raised to sizeof(void *); custom providers receive the effective alignment on
+ * both allocate and deallocate. */
 MGMEM_API mgmem_status mgmem_allocate_v1(mgmem_domain *domain, uint64_t bytes, uint64_t alignment, mgmem_handle_v1 *out);
 MGMEM_API mgmem_status mgmem_import_external_v1(mgmem_domain *domain,
     const mgmem_external_buffer_v1 *buffer, mgmem_handle_v1 *out);
@@ -240,11 +248,16 @@ MGMEM_API mgmem_status mgmem_import_external_arena_checked_v1(mgmem_domain *doma
  * close. New admission must fit the new limit. Snapshot may temporarily show
  * backing_bytes + reserved_bytes > budget_bytes after lowering the limit. */
 MGMEM_API mgmem_status mgmem_domain_set_budget_v1(mgmem_domain *domain, uint64_t bytes);
+/* Snapshot outputs require out_size >= sizeof(*out) (else INVALID_ARGUMENT);
+ * *out is not guaranteed to be cleared on error. */
 MGMEM_API mgmem_status mgmem_domain_import_snapshot_v1(mgmem_domain *domain,
     mgmem_import_snapshot_v1 *out, uint32_t out_size);
 /* Release consumes the allocation owner, but outstanding leases keep storage alive. */
 MGMEM_API mgmem_status mgmem_release_v1(mgmem_domain *domain, mgmem_handle_v1 allocation);
 /* Readers may coexist. A writer excludes all other leases of that allocation.
+ * Rejects length == 0, out-of-range offset/length, or unknown access with
+ * INVALID_ARGUMENT. The raw C entry checks OPEN state and handle validity
+ * without blocking on a poisoned domain (the C++ wrapper gates on quarantine).
  * Acquire BEFORE enqueueing asynchronous work. Pointers must not outlive leases.
  * Results can escape by holding their lease, or by copying into a separate owner. */
 MGMEM_API mgmem_status mgmem_borrow_acquire_v1(mgmem_domain *domain, mgmem_handle_v1 allocation,
@@ -254,9 +267,13 @@ MGMEM_API mgmem_status mgmem_borrow_release_v1(mgmem_domain *domain, mgmem_handl
  * trim: no live allocation/lease/pending operation; return all backing to origin.
  * begin_close: nonblocking; existing leases/releases remain valid.
  * collect: synchronous final cleanup, CLOSING and quiet only; run on a cleanup worker.
- * drain: only waits for CLOSED, never runs callbacks; timeout 0 polls. A worker must
- * call collect after all allocations/leases finish. Never wait on your own lease.
- * destroy: requires CLOSED; caller must serialize it against every other API call. */
+ * drain: only waits for CLOSED, never runs callbacks; timeout 0 polls; timeout_ms
+ * exceeding the steady-clock bound returns OVERFLOW. A worker must call collect
+ * after all allocations/leases finish. Never wait on your own lease.
+ * destroy: requires CLOSED; caller must serialize it against every other API call.
+ * If a custom provider's no-throw release callback throws, destroy still consumes
+ * domain and returns PROVIDER_ERROR; callers must never retry that pointer.
+ * snapshot: requires out_size >= sizeof(*out); *out is not cleared on error. */
 MGMEM_API mgmem_status mgmem_arena_reset_v1(mgmem_domain *domain);
 MGMEM_API mgmem_status mgmem_domain_trim_v1(mgmem_domain *domain);
 MGMEM_API mgmem_status mgmem_domain_begin_close_v1(mgmem_domain *domain);

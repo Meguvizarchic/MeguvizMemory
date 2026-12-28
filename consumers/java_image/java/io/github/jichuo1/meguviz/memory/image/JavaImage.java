@@ -175,8 +175,17 @@ public final class JavaImage {
             long[] restored=pressureSnapshot();
             if(restored[7]!=restored[6] || domainSnapshot()[2]!=restored[6])
                 throw new IllegalStateException("normal budget restore not confirmed");
-            pressure.beginClose();
             deadline=System.nanoTime()+10_000_000_000L;
+            boolean pressureCloseScheduled=false;
+            while(!pressureCloseScheduled && System.nanoTime()-deadline<0) {
+                try {pressure.beginClose();pressureCloseScheduled=true;}
+                catch(ManagedMemoryDomain.ManagedException error) {
+                    if(error.status()!=ManagedMemoryDomain.STATUS_WORKER_LIMIT &&
+                        error.status()!=ManagedMemoryDomain.STATUS_CLOSE_GUARD_LIMIT && error.status()!=3) throw error;
+                    Thread.sleep(2);
+                }
+            }
+            if(!pressureCloseScheduled) throw new IllegalStateException("pressure cleanup worker not admitted");
             int state=pressure.state();
             while(state==ManagedMemoryDomain.CLOSING && System.nanoTime()-deadline<0) {
                 Thread.sleep(2); state=pressure.state();
@@ -296,6 +305,7 @@ public final class JavaImage {
         return result.toString();
     }
     private static long number(String value) throws IOException {
+        if (value.isEmpty()) throw new IOException("invalid PPM number");
         long n = 0;
         for (int i=0;i<value.length();++i) {
             char c=value.charAt(i);
@@ -453,11 +463,11 @@ public final class JavaImage {
             long pixels=w*h;rgbBytes=pixels*3;
             width=(int)w;height=(int)h;
             session=Session.open(rgbBytes,budget,system,livePressure);
-            try (Session ignored=session) {
-                loadInput(input,session,rgbBytes,transfer);
-                if(livePressure) session.applyCritical();
-                result=onWorker(session.lease,width,height,transfer);
-                if(livePressure) session.finishPressure(system);
+            try (Session active=session) {
+                loadInput(input,active,rgbBytes,transfer);
+                if(livePressure) active.applyCritical();
+                result=onWorker(active.lease,width,height,transfer);
+                if(livePressure) active.finishPressure(system);
             }
         }
         if(!"CLOSED_AND_FORGOTTEN".equals(cleanupObservation)) throw new IllegalStateException("managed image domain cleanup not confirmed");

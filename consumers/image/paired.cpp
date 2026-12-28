@@ -7,6 +7,7 @@
 // Part I of LICENSE. Part I controls absolutely over Part II.
 
 #include <mgmem/mgmem.h>
+#include "image_common.hpp"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -40,52 +41,14 @@ image_trace::Capture *trace_capture = nullptr;
 #define IMAGE_TRACE(actor, op, id, offset, length) do {} while (false)
 #define IMAGE_TRACE_ACCESS(op, id, ptr) do {} while (false)
 #endif
-void require(bool condition, const char *message) { if (!condition) throw std::runtime_error(message); }
 void check(mgmem_status status) {
     if (status != MGMEM_OK) throw std::runtime_error("Memory status " + std::to_string(status));
 }
-u64 multiply(u64 left, u64 right) {
-    require(right == 0 || left <= UINT64_MAX / right, "size overflow");
-    return left * right;
-}
-u64 number(const std::string &text) {
-    require(!text.empty(), "empty number");
-    u64 value = 0;
-    for (char digit : text) {
-        require(digit >= '0' && digit <= '9', "invalid number");
-        const auto n = static_cast<unsigned>(digit - '0');
-        require(value <= (UINT64_MAX - n) / 10, "number overflow");
-        value = value * 10 + n;
-    }
-    return value;
-}
-std::string token(std::istream &input) {
-    std::string result;
-    char c = 0;
-    while (input.get(c)) {
-        if (c == '#') { std::string comment; std::getline(input, comment); continue; }
-        if (c != ' ' && c != '\t' && c != '\r' && c != '\n') { result += c; break; }
-    }
-    while (input.get(c)) {
-        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
-            if (c == '\r' && input.peek() == '\n') input.get();
-            break;
-        }
-        require(result.size() < 32, "oversized PPM token");
-        result += c;
-    }
-    require(!result.empty(), "truncated PPM header");
-    return result;
-}
-std::string quoted(const std::string &text) {
-    std::string result = "\"";
-    for (unsigned char c : text) {
-        if (c == '"' || c == '\\') { result += '\\'; result += static_cast<char>(c); }
-        else if (c >= 32 && c < 127) result += static_cast<char>(c);
-        else result += '?';
-    }
-    return result + '"';
-}
+using mgmem_image_common::json_quote;
+using mgmem_image_common::multiply;
+using mgmem_image_common::number;
+using mgmem_image_common::require;
+using mgmem_image_common::token;
 
 // Each provider holds the same three allocations for the entire fixed-size batch.
 // Direct System deliberately makes no Memory calls, including checked arithmetic.
@@ -449,7 +412,7 @@ int main(int argc, char **argv) {
                                           workspace.before_cleanup.provider_allocation_count;
     const bool provider_count_valid = workspace.closed && final_provider_allocations >= provider_allocations;
     std::cout << "{\"schema_version\":1,\"consumer\":\"image_workspace_v2\",\"scope\":\"HOST_FUNCTIONAL_RESOURCE_DIAGNOSTIC\",\"success\":"
-              << (success ? "true" : "false") << ",\"provider\":" << quoted(provider) << ",\"layout\":" << quoted(layout)
+              << (success ? "true" : "false") << ",\"provider\":" << json_quote(provider) << ",\"layout\":" << json_quote(layout)
               << ",\"width\":" << width << ",\"height\":" << height << ",\"pixels\":" << pixels
               << ",\"frames\":" << frames << ",\"completed_frames\":" << completed << ",\"checksum\":" << checksum
               << ",\"gray_conversions\":" << converted << ",\"logical_payload_bytes\":" << payload
@@ -472,6 +435,6 @@ int main(int argc, char **argv) {
 #if defined(MGMEM_IMAGE_TRACE)
               << ",\"trace_status\":\"" << (trace_complete ? "COMPLETE" : "INCOMPLETE") << "\""
 #endif
-              << ",\"error\":" << quoted(failure) << "}\n";
+              << ",\"error\":" << json_quote(failure) << "}\n";
     return success ? 0 : 1;
 }

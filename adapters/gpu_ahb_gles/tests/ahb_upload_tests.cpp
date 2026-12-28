@@ -163,27 +163,34 @@ int main(int argc, char **argv) {
     if (argc == 2 && std::strcmp(argv[1], "cancel_release") == 0) {
         ready_result = 1; cancel_fail = 2;
         auto r = mgmem_ahb_upload_submit(&d);
-        CHECK(r.pending && r.phase == MGMEM_UPLOAD_QUARANTINED && calls == "OBRA");
+        CHECK(r.status == MGMEM_PROVIDER_ERROR && r.pending && r.phase == MGMEM_UPLOAD_QUARANTINED && calls == "OBRA");
         CHECK(mgmem_ahb_upload_phase(r.pending) == MGMEM_UPLOAD_QUARANTINED);
-        int32_t origin = 0;
-        CHECK(mgmem_ahb_upload_cancel(&r.pending, &origin) == MGMEM_BUSY);
+        int32_t origin = 99;
+        CHECK(mgmem_ahb_upload_cancel(&r.pending, &origin) == MGMEM_BUSY && origin == 0);
         CHECK(mgmem_ahb_upload_wait(&r.pending, 0) == MGMEM_PROVIDER_ERROR && calls == "OBRA");
         std::puts("PASS final release failure during cancel is quarantined");
         return 0;
     }
     if (argc == 2 && std::strcmp(argv[1], "ready_error") == 0) {
+        ready_result = -2;
+        auto r2 = mgmem_ahb_upload_submit(&d);
+        CHECK(r2.status == MGMEM_PROVIDER_ERROR && r2.platform_status == -2 && r2.pending &&
+              r2.phase == MGMEM_UPLOAD_QUARANTINED && calls == "OBR");
+        calls.clear();
         ready_result = -1;
         auto r = mgmem_ahb_upload_submit(&d);
-        CHECK(r.status == MGMEM_PROVIDER_ERROR && r.pending && r.phase == MGMEM_UPLOAD_QUARANTINED && calls == "OBR");
-        int32_t origin = 0;
-        CHECK(mgmem_ahb_upload_cancel(&r.pending, &origin) == MGMEM_BUSY && calls == "OBR");
+        CHECK(r.status == MGMEM_PROVIDER_ERROR && r.platform_status == -1 && r.pending &&
+              r.phase == MGMEM_UPLOAD_QUARANTINED && calls == "OBR");
+        int32_t origin = 77;
+        CHECK(mgmem_ahb_upload_cancel(&r.pending, &origin) == MGMEM_BUSY && origin == 0 && calls == "OBR");
         std::puts("PASS failed or unverifiable ready fence remains quarantined");
         return 0;
     }
     if (argc == 2 && std::strcmp(argv[1], "ready_unverified") == 0) {
         ready_result = 2; /* poll ready, status ioctl interrupted */
         auto r = mgmem_ahb_upload_submit(&d);
-        CHECK(r.status == MGMEM_PROVIDER_ERROR && r.pending && r.phase == MGMEM_UPLOAD_QUARANTINED && calls == "OBR");
+        CHECK(r.status == MGMEM_PROVIDER_ERROR && r.platform_status == 2 && r.pending &&
+              r.phase == MGMEM_UPLOAD_QUARANTINED && calls == "OBR");
         int32_t origin = 0;
         CHECK(mgmem_ahb_upload_cancel(&r.pending, &origin) == MGMEM_BUSY && calls == "OBR");
         std::puts("PASS unverified ready status cannot be returned to Compute");
@@ -211,6 +218,11 @@ int main(int argc, char **argv) {
         return 0;
     }
     CHECK(argc == 1);
+    int32_t stale = 55;
+    CHECK(mgmem_ahb_upload_retry(nullptr, &stale) == MGMEM_INVALID_ARGUMENT && stale == 0);
+    stale = 55;
+    mgmem_ahb_upload *null_upload = nullptr;
+    CHECK(mgmem_ahb_upload_cancel(&null_upload, &stale) == MGMEM_INVALID_ARGUMENT && stale == 0);
     d.source_stride = 12;
     CHECK(mgmem_ahb_upload_submit(&d).status == MGMEM_INVALID_ARGUMENT && calls.empty());
     d = desc(); d.length = 63;

@@ -230,10 +230,53 @@ public final class ManagedPressureBindingJvmTest {
             error.get().getCause() instanceof java.io.IOException, "late JNI exception lost");
         check(p.state() == ManagedMemoryDomain.QUARANTINED && d.state() == ManagedMemoryDomain.QUARANTINED,
             "late JNI failure not quarantined");
+        check(p.snapshot() == null && p.eventResult(1) == null,
+            "quarantined pressure leaked snapshot or event result");
+    }
+    private static void boundaryAndQuarantineChecks() throws Exception {
+        ManagedMemoryDomain d = ManagedMemoryDomain.system(8192);
+        ManagedMemoryDomain.Pressure p = d.attachPressure(4096, 1024);
+        // Duplicate attach must fail with BUSY (6).
+        try { d.attachPressure(2048, 512); throw new AssertionError("duplicate attach admitted"); }
+        catch (ManagedMemoryDomain.ManagedException expected) { check(expected.status() == 6, "duplicate attach status"); }
+        // Invalid submit/result arguments.
+        for (int bad : new int[]{-1, 3}) {
+            try { p.submit(bad); throw new AssertionError("bad pressure level"); }
+            catch (IllegalArgumentException expected) { }
+        }
+        for (long bad : new long[]{0L, -1L}) {
+            try { p.eventResult(bad); throw new AssertionError("bad ticket"); }
+            catch (IllegalArgumentException expected) { }
+        }
+        // Manual budget 0 under MODERATE stays 0 after NORMAL.
+        d.setBudget(0);
+        event(p, ManagedMemoryDomain.Pressure.MODERATE);
+        check(p.snapshot()[6] == 0 && p.snapshot()[7] == 0, "moderate raised manual zero");
+        event(p, ManagedMemoryDomain.Pressure.NORMAL);
+        check(p.snapshot()[6] == 0 && p.snapshot()[7] == 0, "normal raised manual zero");
+        d.setBudget(8192);
+        // Exact 128-entry post-close result ring boundary: 135 total => first retained is ticket 8.
+        for (int i = 0; i < 133; ++i) event(p, ManagedMemoryDomain.Pressure.NORMAL);
+        long[] snap = p.snapshot();
+        long accepted = snap[9];
+        check(accepted == 135, "expected 135 accepted events, got " + accepted);
+        long firstRetained = accepted - 128 + 1;
+        p.beginClose(); waitPressure(p);
+        check(p.eventResult(firstRetained - 1)[0] == ManagedMemoryDomain.Pressure.EVENT_EXPIRED,
+            "ticket just before ring window not expired");
+        check(p.eventResult(firstRetained)[0] == ManagedMemoryDomain.Pressure.EVENT_APPLIED,
+            "first ticket inside ring window missing");
+        // Attach rejected after domain beginClose (IS_CLOSED = 7).
+        d.beginClose(); waitDomain(d);
+        try { d.attachPressure(4096, 1024); throw new AssertionError("closed domain attached pressure"); }
+        catch (ManagedMemoryDomain.ManagedException expected) { check(expected.status() == 7, "closed attach status"); }
+        d.forgetClosed();
+        check(p.snapshot() == null && p.eventResult(firstRetained) == null,
+            "forgotten domain exposed pressure snapshot or result");
     }
     public static void main(String[] args) throws Exception {
         zeroAndRebind(); expiryAndRebindBudget(); budgetGate(); attachCloseGate(); manualEventRace();
-        concurrentClose(); cancelledAfterClose(); lateJavaFailure();
+        concurrentClose(); cancelledAfterClose(); boundaryAndQuarantineChecks(); lateJavaFailure();
         System.out.println("managed pressure binding lifecycle passed");
     }
 }

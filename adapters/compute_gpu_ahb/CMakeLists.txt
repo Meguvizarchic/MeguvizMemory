@@ -11,6 +11,9 @@ if(ANDROID)
   endif()
   add_library(mgmem_gpu_ahb_bridge STATIC src/gpu_ahb.cpp)
   target_compile_features(mgmem_gpu_ahb_bridge PUBLIC cxx_std_17)
+  target_compile_options(mgmem_gpu_ahb_bridge PRIVATE
+    "$<$<CXX_COMPILER_ID:MSVC>:/W4;/permissive-;/utf-8>"
+    "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
   target_include_directories(mgmem_gpu_ahb_bridge PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
@@ -34,6 +37,9 @@ else()
   get_target_property(compute_headers MeguvizCompute::core INTERFACE_INCLUDE_DIRECTORIES)
   add_executable(mgmem_gpu_ahb_tests tests/gpu_ahb_tests.cpp src/gpu_ahb.cpp)
   target_compile_features(mgmem_gpu_ahb_tests PRIVATE cxx_std_17)
+  target_compile_options(mgmem_gpu_ahb_tests PRIVATE
+    "$<$<CXX_COMPILER_ID:MSVC>:/W4;/permissive-;/utf-8>"
+    "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
   target_compile_definitions(mgmem_gpu_ahb_tests PRIVATE MGMEM_GPU_AHB_TESTING)
   target_include_directories(mgmem_gpu_ahb_tests PRIVATE include ${compute_headers})
   target_link_libraries(mgmem_gpu_ahb_tests PRIVATE MeguvizMemory::mgmem)

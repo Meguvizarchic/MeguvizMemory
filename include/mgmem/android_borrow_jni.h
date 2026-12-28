@@ -36,13 +36,20 @@ extern "C" {
  * shared with an untrusted party, or used with a different loaded adapter or
  * Memory runtime. Use the same shared Memory runtime for domain and adapter.
  *
- * cancel applies only before Java claims the token. Both cancellation and Java
- * close may run the originating provider or owner release callback on the
- * caller's thread: invoke them on a suitable cleanup thread. Failed release
- * quarantines the registration without retry or false success; the owner pin
- * is retained when the borrow release itself fails. All callbacks must be
- * thread-safe/no-throw. A callback violation leaves ownership uncertain and is
- * not forcibly reclaimed. No JNI DSO unload while
+ * cancel applies only before Java claims the token (registration == 0 returns
+ * INVALID_ARGUMENT). Both cancellation and Java close may run the originating
+ * provider or owner release callback on the caller's thread: invoke them on a
+ * suitable cleanup thread. Failed release quarantines the registration without
+ * retry or false success; the owner pin is retained when the borrow release
+ * itself fails. All callbacks must be thread-safe/no-throw. A callback
+ * violation (including a throwing retain or rollback release during register)
+ * quarantines the entry, returns PROVIDER_ERROR, and leaves ownership uncertain
+ * without forced reclamation.
+ *
+ * Precondition failures in register (NULL pointers, lifetime->version != 1,
+ * length == 0, length > INT64_MAX or SIZE_MAX, unknown access/flags, or
+ * owner.runtime_origin mismatch) return INVALID_ARGUMENT and zero *out_registration;
+ * token exhaustion (> INT64_MAX) returns OVERFLOW. No JNI DSO unload while
  * registrations, access calls, or quarantined entries exist is supported. */
 MGMEM_PRESSURE_API mgmem_status mgmem_android_borrow_register_v1(
     mgmem_domain *domain, const mgmem_domain_lifetime_v1 *lifetime,

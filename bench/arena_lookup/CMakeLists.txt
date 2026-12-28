@@ -10,4 +10,3 @@ if(MSVC)
 else()
   target_compile_options(mgmem_arena_lookup PRIVATE -Wall -Wextra -Wpedantic)
 endif()
-

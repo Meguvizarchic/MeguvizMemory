@@ -79,6 +79,8 @@ def run_bounded(command, timeout, stdout_limit=MAX_STDOUT, stderr_limit=MAX_STDE
                 block = os.read(streams[index].fileno(), 65536)
                 if not block:
                     return
+                if failed.is_set():
+                    return
                 room = limits[index] - len(outputs[index])
                 if len(block) > room:
                     outputs[index].extend(block[:room])
@@ -110,6 +112,7 @@ def run_bounded(command, timeout, stdout_limit=MAX_STDOUT, stderr_limit=MAX_STDE
             raise ValueError(failures[0] if failures else 'process_pipe_error')
         return child.returncode, bytes(outputs[0]), bytes(outputs[1])
     except BaseException:
+        failed.set()
         # Only the process launched by this function is targeted; a descendant
         # retaining a pipe may outlive it and cannot be declared terminated.
         if child.poll() is None:
@@ -126,6 +129,7 @@ def run_bounded(command, timeout, stdout_limit=MAX_STDOUT, stderr_limit=MAX_STDE
                 pass
         raise
     finally:
+        failed.set()
         for thread in threads:
             thread.join(timeout=0.25)
         for index, stream in enumerate(streams):

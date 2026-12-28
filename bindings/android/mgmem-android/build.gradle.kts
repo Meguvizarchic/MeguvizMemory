@@ -1,5 +1,3 @@
-import java.util.zip.ZipFile
-
 plugins {
     alias(libs.plugins.android.library)
     `maven-publish`
@@ -16,25 +14,59 @@ val signCentral = providers.gradleProperty("meguviz.sign").map {
 // The universal AAR is produced by the repository's frozen candidate tool
 // (tools/merge_android_candidate_aar.py), never rebuilt inside Gradle.
 val mergedAarFile = rootProject.file("../../dist/MeguvizMemory-universal.aar")
+val mergeScriptFile = rootProject.file("../../tools/merge_android_candidate_aar.py")
+val includeDir = rootProject.file("../../include")
+val consumerRulesFile = rootProject.file("../../adapters/android/consumer-rules.pro")
 val jniDir = layout.buildDirectory.dir("jni")
 val candidateZip = providers.gradleProperty("mgmem.candidateZip")
-    .orElse(rootProject.file("dist/MeguvizMemory-Android-Candidate.zip").absolutePath)
+    .orElse(rootProject.file("../../dist/MeguvizMemory-Android-Candidate.zip").absolutePath)
+val candidateZipFile = layout.file(candidateZip.map { rootProject.file(it) })
 val candidateSha = providers.gradleProperty("mgmem.candidateSha256").orElse("")
+val pythonExecutable = providers.gradleProperty("mgmem.python").orElse(
+    providers.provider {
+        val isWindows = System.getProperty("os.name", "").lowercase().contains("win")
+        val candidates = if (isWindows) listOf("python", "python3") else listOf("python3", "python")
+        val pathEntries = System.getenv("PATH").orEmpty()
+            .split(java.io.File.pathSeparatorChar)
+            .filter { it.isNotEmpty() }
+        val extensions = if (isWindows) listOf(".exe", ".cmd", ".bat", "") else listOf("")
+        candidates.firstOrNull { name ->
+            pathEntries.any { dir ->
+                extensions.any { ext ->
+                    val file = java.io.File(dir, name + ext)
+                    file.isFile && (isWindows || file.canExecute())
+                }
+            }
+        } ?: candidates.first()
+    }
+)
 
 val mergeUniversalAar = tasks.register<Exec>("mergeUniversalAar") {
     description = "Merge the frozen candidate ZIP into one universal AAR."
-    inputs.file(candidateZip.get())
-    inputs.property("sha", candidateSha.get())
-    outputs.file(mergedAarFile)
+    val zipInput = candidateZipFile
+    val shaInput = candidateSha
+    val pythonInput = pythonExecutable
+    val scriptPath = mergeScriptFile.absolutePath
+    val outputAar = mergedAarFile
+    inputs.file(zipInput)
+    inputs.property("sha", shaInput)
+    outputs.file(outputAar)
     doFirst {
-        mergedAarFile.delete()
+        val sha = shaInput.get().trim()
+        require(sha.isNotEmpty()) {
+            "Missing -Pmgmem.candidateSha256=<sha256> for ${zipInput.get().asFile.absolutePath}"
+        }
+        outputAar.delete()
+        commandLine(
+            pythonInput.get(),
+            scriptPath,
+            "--candidate", zipInput.get().asFile.absolutePath,
+            "--candidate-sha256", sha,
+            "--output", outputAar.absolutePath,
+        )
     }
-    commandLine("python", rootProject.file("../../tools/merge_android_candidate_aar.py").absolutePath,
-        "--candidate", candidateZip.get(),
-        "--candidate-sha256", candidateSha.get(),
-        "--output", mergedAarFile.absolutePath)
     doLast {
-        check(mergedAarFile.isFile) { "mergeUniversalAar produced no AAR" }
+        check(outputAar.isFile) { "mergeUniversalAar produced no AAR" }
     }
 }
 
@@ -55,6 +87,8 @@ android {
     sourceSets {
         getByName("main") {
             java.srcDirs("../../../adapters/android/java")
+            @Suppress("DEPRECATION")
+            jniLibs.srcDirs(jniDir)
         }
     }
     namespace = "io.github.jichuo1.meguviz.memory.android"
@@ -67,17 +101,11 @@ android {
     ndkVersion = "30.0.16248370"
     defaultConfig {
         minSdk = 27
-        consumerProguardFiles("consumer-rules.pro")
+        consumerProguardFiles(consumerRulesFile)
     }
     packaging {
         jniLibs {
             useLegacyPackaging = false
-        }
-    }
-    sourceSets {
-        getByName("main") {
-            @Suppress("DEPRECATION")
-            jniLibs.srcDirs(jniDir.get().asFile)
         }
     }
     compileOptions {
@@ -103,20 +131,23 @@ tasks.withType<Javadoc>().configureEach {
 
 tasks.named("preBuild") { dependsOn(extractJni) }
 
-// Hand-authored Prefab package (schema 2) over the same candidate bytes,
+// Hand-authored Prefab package (schema 1) over the same candidate bytes,
 // so CMake consumers can find_package(mgmem-android) and link
 // mgmem-android::mgmem / ::mgmem_pressure_jni with the public headers.
 val prefabDir = layout.buildDirectory.dir("prefabTree")
 val generatePrefabTree = tasks.register("generatePrefabTree") {
     description = "Generate the prefab/ tree merged into the AAR."
     dependsOn(extractJni)
-    val includeDir = rootProject.file("../../include")
-    inputs.dir(jniDir)
-    inputs.dir(includeDir)
-    inputs.property("version", publicationVersion)
-    outputs.dir(prefabDir)
+    val headerInputDir = includeDir
+    val jniInputDir = jniDir
+    val prefabOutputDir = prefabDir
+    val versionInput = publicationVersion
+    inputs.dir(jniInputDir)
+    inputs.dir(headerInputDir)
+    inputs.property("version", versionInput)
+    outputs.dir(prefabOutputDir)
     doLast {
-        val root = prefabDir.get().asFile
+        val root = prefabOutputDir.get().asFile
         root.deleteRecursively()
         val prefabRoot = root.resolve("prefab")
         prefabRoot.mkdirs()
@@ -124,25 +155,25 @@ val generatePrefabTree = tasks.register("generatePrefabTree") {
         // dependencies field is mandatory even when empty.
         prefabRoot.resolve("prefab.json").writeText(
             "{\"name\":\"mgmem-android\",\"schema_version\":1,\"dependencies\":[]," +
-                "\"version\":\"${publicationVersion.get()}\"}\n")
+                "\"version\":\"${versionInput.get()}\"}\n")
         val modules = linkedMapOf(
             "mgmem" to ("libmgmem.so" to ""),
             "mgmem_pressure_jni" to ("libmgmem_pressure_jni.so" to ":mgmem"),
         )
-        val abis = jniDir.get().asFile.listFiles { f -> f.isDirectory }
+        val abis = jniInputDir.get().asFile.listFiles { f -> f.isDirectory }
             ?.map { it.name }?.sorted().orEmpty()
         require(abis.isNotEmpty()) { "extractJni produced no ABI directories" }
         for ((module, spec) in modules) {
             val (library, export) = spec
             val moduleDir = prefabRoot.resolve("modules/$module")
-            includeDir.copyRecursively(moduleDir.resolve("include"), overwrite = true)
+            headerInputDir.copyRecursively(moduleDir.resolve("include"), overwrite = true)
             // library_name omitted: it defaults to lib<module>.so, which
             // is exactly the candidate file name for both modules.
             moduleDir.resolve("module.json").writeText(
                 "{\"export_libraries\":[" +
                     (if (export.isEmpty()) "" else "\"$export\"") + "],\"android\":{}}\n")
             for (abi in abis) {
-                val source = jniDir.get().asFile.resolve("$abi/$library")
+                val source = jniInputDir.get().asFile.resolve("$abi/$library")
                 require(source.isFile) { "missing $library for $abi" }
                 val libDir = moduleDir.resolve("libs/android.$abi")
                 libDir.mkdirs()
@@ -180,8 +211,10 @@ publishing {
         register<MavenPublication>("central") {
             groupId = "io.github.jichuo1.meguviz"
             artifactId = "mgmem-android"
-            version = publicationVersion.get()
-            afterEvaluate { from(components["release"]) }
+            afterEvaluate {
+                version = publicationVersion.get()
+                from(components["release"])
+            }
             pom {
                 name = "MeguvizMemory Android"
                 description = "Explicit CPU memory domains, bounded Arena and ownership/borrow leases with Android JNI adapters."
@@ -197,7 +230,10 @@ publishing {
         }
     }
     repositories {
-        maven { name = "CentralStaging"; url = uri(rootProject.file(centralStagingDir.get())) }
+        maven {
+            name = "CentralStaging"
+            url = uri(rootProject.file(centralStagingDir.get()))
+        }
     }
 }
 

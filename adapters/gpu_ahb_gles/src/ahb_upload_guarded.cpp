@@ -8,6 +8,7 @@
 
 #include <mgmem/ahb_upload_guarded.h>
 #include <meguviz/compute_android.h>
+#include "../../common/compute_status.hpp"
 #include "upload_internal.hpp"
 
 /* These additive Pack APIs are referenced only by the optional guarded
@@ -25,21 +26,10 @@ static_assert(MGC_CAP_GUARDED_PRODUCER_FENCE == guarded_producer_capability,
               "Compute guarded capability ABI differs");
 static_assert(MGC_PRODUCER_FAILED == -15, "Compute producer failure ABI differs");
 #endif
-mgmem_status translate(MgcStatus value) noexcept {
-    switch (value) {
-    case MGC_SUCCESS: return MGMEM_OK;
-    case MGC_INVALID_ARGUMENT: case MGC_INCOMPATIBLE_DOMAIN: return MGMEM_INVALID_ARGUMENT;
-    case MGC_BUSY: case MGC_BACKPRESSURE: return MGMEM_BUSY;
-    case MGC_TIMEOUT: return MGMEM_TIMEOUT;
-    case MGC_OUT_OF_MEMORY: return MGMEM_OUT_OF_MEMORY;
-    case MGC_UNSUPPORTED_ABI: case MGC_UNSUPPORTED_CAPABILITY: return MGMEM_UNSUPPORTED;
-    default: return MGMEM_PROVIDER_ERROR;
-    }
-}
 mgmem_status finish_guard(MgcLease *lease, uint64_t generation, bool failed, int32_t *out) noexcept {
     /* -15 is the additive MGC_PRODUCER_FAILED from guarded Compute. */
     *out = mgc_android_finish_guarded_producer(lease, generation, failed ? -15 : MGC_SUCCESS);
-    return translate(*out);
+    return mgmem_detail::translate_compute_status(*out);
 }
 }
 
@@ -52,12 +42,12 @@ extern "C" mgmem_status mgmem_ahb_queue(mgmem_ahb_upload *p, MgcDomain *domain, 
     MgcLeaseInfo info{};
     info.header = MGC_HEADER_INIT(MgcLeaseInfo);
     *out = mgc_lease_info(p->write_lease, &info);
-    if (*out != MGC_SUCCESS) return translate(*out);
-    if (info.header.struct_size < sizeof(info) || info.header.abi_major != MGC_ABI_MAJOR ||
+    if (*out != MGC_SUCCESS) return mgmem_detail::translate_compute_status(*out);
+    if (!mgmem_detail::valid_compute_header(info.header, sizeof(info)) ||
         info.access != MGC_ACCESS_WRITE) return MGMEM_UNSUPPORTED;
     uint64_t id = 0, generation = 0;
     *out = mgc_domain_identity(domain, &id, &generation);
-    if (*out != MGC_SUCCESS) return translate(*out);
+    if (*out != MGC_SUCCESS) return mgmem_detail::translate_compute_status(*out);
     if (!id || id != info.domain_id || generation != info.domain_generation) {
         *out = MGC_INCOMPATIBLE_DOMAIN;
         return MGMEM_INVALID_ARGUMENT;
@@ -67,15 +57,15 @@ extern "C" mgmem_status mgmem_ahb_queue(mgmem_ahb_upload *p, MgcDomain *domain, 
     *out = mgc_domain_capability(domain, guarded_producer_capability, &capability);
     if (*out == MGC_INVALID_ARGUMENT || *out == MGC_UNSUPPORTED_CAPABILITY || *out == MGC_UNSUPPORTED_ABI)
         return MGMEM_UNSUPPORTED;
-    if (*out != MGC_SUCCESS) return translate(*out);
-    if (capability.header.struct_size < sizeof(capability) || capability.header.abi_major != MGC_ABI_MAJOR ||
+    if (*out != MGC_SUCCESS) return mgmem_detail::translate_compute_status(*out);
+    if (!mgmem_detail::valid_compute_header(capability.header, sizeof(capability)) ||
         capability.feature != guarded_producer_capability || !capability.advertised || !capability.enabled) {
         *out = MGC_UNSUPPORTED_CAPABILITY;
         return MGMEM_UNSUPPORTED;
     }
     if (capability.probe_result != MGC_SUCCESS) {
         *out = capability.probe_result;
-        return translate(*out);
+        return mgmem_detail::translate_compute_status(*out);
     }
 
     uint64_t guard = 0;

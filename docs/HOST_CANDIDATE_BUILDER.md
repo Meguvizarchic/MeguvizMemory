@@ -1,6 +1,6 @@
 # 宿主工程候选构建器
 
-`tools/build_host_candidate.py` 在本机 Windows x86_64 或 Linux x86_64 从隔离源码快照构建可安装的共享核心、压力静态库、宿主 JNI 和纯 JVM 受控 API JAR。Windows 输出 ZIP，Linux 输出保留库相对符号链接的 tar.gz；两个平台必须分别在相应系统实际构建，不能从一端结果推定另一端通过。工具不访问设备、不签名或发布。候选不是正式 Release，项目许可证仍须确定。
+`tools/build_host_candidate.py` 在本机 Windows x86_64 或 Linux x86_64 从隔离源码快照构建可安装的共享核心、压力静态库、宿主 JNI 和纯 JVM 受控 API JAR。Windows 输出 ZIP，Linux 输出保留库相对符号链接的 tar.gz；两个平台必须分别在相应系统实际构建，不能从一端结果推定另一端通过。工具不访问设备、不签名或发布。候选不是正式 Release；分发须遵守 [LICENSE](../LICENSE)（或可选双协议 [LICENSE-APACHENC](../LICENSE-APACHENC)）并保留 [NOTICE](../NOTICE)。
 
 JAR 只含 `NativeMemoryLease`、`ManagedMemoryDomain` 及其嵌套类，不包含 Android framework 回调类。构建器对这两个随 JAR 交付的类生成 JNI 头并参与原生编译；JNI 中未随 JAR 交付的 Android `NativePressureBackend` 方法仅检查导出名，不宣称其 Java/JNI 签名已由此宿主流程验证。宿主 JNI 与 Android AAR JNI 是分别构建的二进制，不得互相当作 Android 或 ART 运行证据。JNI 和消费者必须链接并加载同一个共享 Memory core，不能另外静态嵌入第二份 runtime。
 

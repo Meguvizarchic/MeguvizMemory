@@ -10,6 +10,8 @@
 #include <meguviz/compute.h>
 
 #include <atomic>
+#include <cstddef>
+#include <limits>
 #include <new>
 
 #if defined(MGMEM_COMPUTE_BRIDGE_TESTING)
@@ -64,7 +66,7 @@ mgmem_status release_callback(void *context) noexcept {
 mgmem_status translate(MgcStatus status) noexcept {
     switch (status) {
     case MGC_SUCCESS: return MGMEM_OK;
-    case MGC_INVALID_ARGUMENT: return MGMEM_INVALID_ARGUMENT;
+    case MGC_INVALID_ARGUMENT: case MGC_INCOMPATIBLE_DOMAIN: return MGMEM_INVALID_ARGUMENT;
     case MGC_BUSY: case MGC_BACKPRESSURE: return MGMEM_BUSY;
     case MGC_OUT_OF_MEMORY: return MGMEM_OUT_OF_MEMORY;
     case MGC_TIMEOUT: return MGMEM_TIMEOUT;
@@ -76,7 +78,13 @@ mgmem_status translate(MgcStatus status) noexcept {
 
 using ImportChecked = mgmem_status (*)(mgmem_domain *, const mgmem_external_buffer_checked_v1 *, mgmem_handle_v1 *);
 
-mgmem_status mgmem_compute_import_read_impl(
+#if defined(__GNUC__)
+#define MGMEM_COMPUTE_BRIDGE_INTERNAL __attribute__((visibility("hidden")))
+#else
+#define MGMEM_COMPUTE_BRIDGE_INTERNAL
+#endif
+
+MGMEM_COMPUTE_BRIDGE_INTERNAL mgmem_status mgmem_compute_import_read_impl(
     mgmem_domain *domain, MgcLease *lease, uint64_t external_id,
     mgmem_compute_unmap_error_v1 on_unmap_error, void *error_context,
     mgmem_handle_v1 *out, int32_t *out_compute_status, ImportChecked import_checked) {
@@ -92,7 +100,7 @@ mgmem_status mgmem_compute_import_read_impl(
     info.header = MGC_HEADER_INIT(MgcLeaseInfo);
     MgcStatus status = mgc_lease_info(lease, &info);
     if (status != MGC_SUCCESS) {
-        if (out_compute_status) *out_compute_status = status;
+        *out_compute_status = status;
         return translate(status);
     }
     if (info.header.struct_size < sizeof(MgcLeaseInfo) ||
@@ -100,6 +108,8 @@ mgmem_status mgmem_compute_import_read_impl(
         info.access != MGC_ACCESS_READ || info.dependency_kind != MGC_DEPENDENCY_READY ||
         info.byte_offset != 0 || !info.capacity_bytes || info.byte_length != info.capacity_bytes)
         return MGMEM_UNSUPPORTED;
+    if (info.capacity_bytes > std::numeric_limits<std::size_t>::max())
+        return MGMEM_OVERFLOW;
 
     auto *mapping = new (std::nothrow) Mapping{{1}, {false}, {MGC_SUCCESS}, lease, on_unmap_error, error_context};
     if (!mapping) return MGMEM_OUT_OF_MEMORY;
@@ -110,13 +120,13 @@ mgmem_status mgmem_compute_import_read_impl(
     if (status != MGC_SUCCESS) {
         mgc_lease_release(lease);
         delete mapping;
-        if (out_compute_status) *out_compute_status = status;
+        *out_compute_status = status;
         return translate(status);
     }
     if (!data || bytes != info.capacity_bytes) {
         status = finish_mapping(mapping);
         if (status == MGC_SUCCESS) release_reference(mapping);
-        if (out_compute_status) *out_compute_status = status;
+        *out_compute_status = status;
         return status == MGC_SUCCESS ? MGMEM_PROVIDER_ERROR : MGMEM_COMPUTE_ROLLBACK_QUARANTINED;
     }
     mgmem_external_buffer_checked_v1 external{};

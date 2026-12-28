@@ -7,6 +7,7 @@
 // Part I of LICENSE. Part I controls absolutely over Part II.
 
 #include <mgmem/mgmem.h>
+#include "image_common.hpp"
 #include <array>
 #include <cstdint>
 #include <fstream>
@@ -18,34 +19,10 @@
 #include <thread>
 
 namespace {
+using mgmem_image_common::number;
+using mgmem_image_common::require;
+using mgmem_image_common::token;
 void check(mgmem_status s) { if (s != MGMEM_OK) throw std::runtime_error("Memory status " + std::to_string(s)); }
-void require(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
-std::string token(std::istream &input) {
-    std::string result;
-    char c = 0;
-    while (input.get(c)) {
-        if (c == '#') { std::string comment; std::getline(input, comment); continue; }
-        if (c != ' ' && c != '\t' && c != '\r' && c != '\n') { result += c; break; }
-    }
-    while (input.get(c)) {
-        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
-            if (c == '\r' && input.peek() == '\n') input.get();
-            break;
-        }
-        require(result.size() < 32, "oversized PPM token");
-        result += c;
-    }
-    require(!result.empty(), "truncated PPM header");
-    return result;
-}
-uint64_t number(const std::string &value) {
-    uint64_t n = 0;
-    for (char c : value) {
-        require(c >= '0' && c <= '9' && n <= (UINT64_MAX - 9) / 10, "invalid PPM number");
-        n = n * 10 + static_cast<unsigned>(c - '0');
-    }
-    return n;
-}
 struct Workspace {
     mgmem_domain *domain = nullptr;
     std::array<mgmem_handle_v1, 3> allocations{};
@@ -83,7 +60,8 @@ int main(int argc, char **argv) {
             check(mgmem_borrow_acquire_v1(work.domain, work.allocations[i], 0, sizes[i], MGMEM_WRITE, &work.borrows[i]));
         }
         input.read(static_cast<char *>(work.borrows[0].data), static_cast<std::streamsize>(rgb_bytes));
-        require(static_cast<uint64_t>(input.gcount()) == rgb_bytes && input.peek() == EOF, "truncated input or trailing bytes");
+        require(!input.bad() && static_cast<uint64_t>(input.gcount()) == rgb_bytes &&
+                input.peek() == EOF && input.eof(), "truncated input or trailing bytes");
         check(mgmem_borrow_release_v1(work.domain, work.borrows[0].lease));
         work.borrows[0] = {};
         check(mgmem_borrow_acquire_v1(work.domain, work.allocations[0], 0, rgb_bytes, MGMEM_READ, &work.borrows[0]));
@@ -129,7 +107,14 @@ int main(int argc, char **argv) {
         require(mgmem_domain_collect_v1(work.domain) == MGMEM_BUSY &&
                 mgmem_domain_drain_v1(work.domain, 0) == MGMEM_TIMEOUT, "close released active worker storage");
         std::thread worker(std::move(operation));
-        accepted.set_value();
+        try {
+            accepted.set_value();
+        } catch (...) {
+            const auto admission_error = std::current_exception();
+            try { accepted.set_exception(admission_error); } catch (...) {}
+            worker.join();
+            std::rethrow_exception(admission_error);
+        }
         worker.join();
         const uint64_t checksum = result.get();
         check(mgmem_domain_collect_v1(work.domain));

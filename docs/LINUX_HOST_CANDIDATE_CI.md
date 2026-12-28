@@ -22,7 +22,7 @@ CI 使用新生成的**仅供该 runner 的 sentinel** 作为构建器要求的�
 
 ## 证据边界
 
-成功仅证明该 GitHub-hosted Linux 宿主、固定源码、检查过的工具与工作量；Linux 相对动态库链接必须在使用者解包时保留。结果不证明 Android ART、R8、任何真机、TLB 机制、性能、能耗或 BIL 集成。它是未签名工程候选，项目许可证仍需确定。CI 输出只记录指定文件与结果，不提供源码、构建环境或运行时映射字节的完整签名证明。
+成功仅证明该 GitHub-hosted Linux 宿主、固定源码、检查过的工具与工作量；Linux 相对动态库链接必须在使用者解包时保留。结果不证明 Android ART、R8、任何真机、TLB 机制、性能、能耗或 BIL 集成。它是未签名工程候选（分发受 [LICENSE](../LICENSE) 或可选 [LICENSE-APACHENC](../LICENSE-APACHENC) 及 [NOTICE](../NOTICE) 约束），不等于正式 Release。CI 输出只记录指定文件与结果，不提供源码、构建环境或运行时映射字节的完整签名证明。
 
 不需要 Linux 工具链或设备即可运行 runner 自身的离线合同测试：
 

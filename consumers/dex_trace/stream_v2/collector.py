@@ -105,6 +105,8 @@ def run_spooled(command, target, *, max_bytes, budget, timeout, env, stderr_limi
 
     # Opening before launch prevents overwriting any existing file, including a
     # dangling link. The file remains private and non-authoritative on failure.
+    output_lock = threading.Lock()
+    output_closed = False
     with target.open('xb') as output:
         try:
             child = subprocess.Popen([str(x) for x in command], stdout=subprocess.PIPE,
@@ -127,14 +129,20 @@ def run_spooled(command, target, *, max_bytes, budget, timeout, env, stderr_limi
                     if len(block) > max_bytes - count or not budget.take(len(block)):
                         fail('SPOOL_BUDGET_EXCEEDED')
                         return
-                    written = output.write(block)
-                    if written != len(block):
-                        fail('SPOOL_WRITE_FAILED')
-                        return
+                    with output_lock:
+                        if output_closed or failed.is_set():
+                            return
+                        written = output.write(block)
+                        if written != len(block):
+                            fail('SPOOL_WRITE_FAILED')
+                            return
                     count += written
                     digest.update(block)
-                output.flush()
-                os.fsync(output.fileno())
+                with output_lock:
+                    if output_closed or failed.is_set():
+                        return
+                    output.flush()
+                    os.fsync(output.fileno())
                 result['bytes'] = count
                 result['sha256'] = digest.hexdigest()
             except BaseException:
@@ -183,14 +191,18 @@ def run_spooled(command, target, *, max_bytes, budget, timeout, env, stderr_limi
             if time.monotonic() >= deadline:
                 raise SpoolError('CHILD_TIMEOUT')
         except BaseException:
+            failed.set()
             _stop_own_child(child)
             raise
         finally:
+            failed.set()
             for worker in threads:
                 worker.join(timeout=.25)
             for index, pipe in enumerate((child.stdout, child.stderr)):
                 if pipe is not None and (index >= len(threads) or not threads[index].is_alive()):
                     pipe.close()
+            with output_lock:
+                output_closed = True
     # The final join and file close above can themselves cross the deadline;
     # observing completion only afterwards does not qualify as an on-time run.
     if time.monotonic() >= deadline:

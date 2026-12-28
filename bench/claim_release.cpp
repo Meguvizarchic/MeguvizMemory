@@ -261,7 +261,8 @@ int main(int argc, char **argv) {
             << ",\"prepared_resources\":\"N_OWNERS_NO_LEASES\",\"after_release_resources\":\"ZERO_BEFORE_CLOSE\""
             << ",\"final_resources\":\"CLOSED_ZERO\",\"round_records\":[";
         for (size_t index = 0; index < rounds.size(); ++index) {
-            if (index) std::cout << ','; const auto &round = rounds[index];
+            if (index) std::cout << ',';
+            const auto &round = rounds[index];
             std::cout << "{\"preparation_ns\":" << round.preparation_ns << ",\"release_phase_ns\":" << round.release_ns
                 << ",\"close_ns\":" << round.close_ns << ",\"workflow_ns\":" << round.workflow_ns
                 << ",\"released_operations\":" << round.released << ",\"checksum\":" << round.checksum

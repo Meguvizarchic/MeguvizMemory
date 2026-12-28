@@ -17,6 +17,9 @@ if(NOT MGC_HAS_HOST_IMPORT)
 endif()
 add_library(mgmem_compute_host_bridge STATIC src/compute_host_bridge.cpp src/compute_transfer.cpp src/compute_stage.cpp)
 target_compile_features(mgmem_compute_host_bridge PUBLIC cxx_std_17)
+target_compile_options(mgmem_compute_host_bridge PRIVATE
+  "$<$<CXX_COMPILER_ID:MSVC>:/W4;/permissive-;/utf-8>"
+  "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
 target_include_directories(mgmem_compute_host_bridge PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
@@ -64,11 +67,11 @@ if(MGMEM_COMPUTE_HOST_BRIDGE_BUILD_TESTS)
 
   add_executable(mgmem_compute_stage_fake tests/compute_stage_fake.cpp src/compute_stage.cpp)
   target_compile_features(mgmem_compute_stage_fake PRIVATE cxx_std_17)
+  target_compile_options(mgmem_compute_stage_fake PRIVATE
+    "$<$<CXX_COMPILER_ID:MSVC>:/W4;/permissive-;/utf-8>"
+    "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
   target_include_directories(mgmem_compute_stage_fake PRIVATE include)
   target_link_libraries(mgmem_compute_stage_fake PRIVATE MeguvizMemory::mgmem MeguvizCompute::core)
   add_test(NAME compute_stage_fake COMMAND mgmem_compute_stage_fake)
   set_tests_properties(compute_stage_fake PROPERTIES TIMEOUT 30)
 endif()
-
-
-

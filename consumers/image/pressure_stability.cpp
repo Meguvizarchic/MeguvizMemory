@@ -7,6 +7,7 @@
 // Part I of LICENSE. Part I controls absolutely over Part II.
 
 #include <mgmem/pressure.h>
+#include "image_common.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -27,47 +28,13 @@
 namespace {
 using u64 = uint64_t;
 using Clock = std::chrono::steady_clock;
+using mgmem_image_common::json_quote;
+using mgmem_image_common::number;
+using mgmem_image_common::require;
+using mgmem_image_common::token;
 constexpr u64 budget = 64ull * 1024 * 1024;
-void require(bool yes, const char *message) { if (!yes) throw std::runtime_error(message); }
 void check(mgmem_status status) {
     if (status != MGMEM_OK) throw std::runtime_error("Memory status " + std::to_string(status));
-}
-u64 number(const std::string &value) {
-    require(!value.empty(), "empty number");
-    u64 result = 0;
-    for (char c : value) {
-        require(c >= '0' && c <= '9', "invalid number");
-        const auto digit = static_cast<unsigned>(c - '0');
-        require(result <= (UINT64_MAX - digit) / 10, "number overflow");
-        result = result * 10 + digit;
-    }
-    return result;
-}
-std::string token(std::istream &input) {
-    std::string result;
-    char c = 0;
-    while (input.get(c)) {
-        if (c == '#') { std::string comment; std::getline(input, comment); continue; }
-        if (c != ' ' && c != '\t' && c != '\r' && c != '\n') { result += c; break; }
-    }
-    while (input.get(c)) {
-        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
-            if (c == '\r' && input.peek() == '\n') input.get();
-            break;
-        }
-        require(result.size() < 32, "oversized PPM token");
-        result += c;
-    }
-    require(!result.empty(), "truncated PPM header");
-    return result;
-}
-std::string quoted(const std::string &value) {
-    std::string result = "\"";
-    for (unsigned char c : value) {
-        if (c == '\\' || c == '"') { result += '\\'; result += static_cast<char>(c); }
-        else result += c >= 32 && c < 127 ? static_cast<char>(c) : '?';
-    }
-    return result + '"';
 }
 struct Image {
     u64 width = 0, height = 0;
@@ -366,7 +333,7 @@ int main(int argc, char **argv) {
     const auto duration = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-start).count();
     const bool success = failure.empty();
     std::cout << "{\"schema_version\":1,\"consumer\":\"image_pressure_stability_v1\",\"success\":"
-              << (success ? "true" : "false") << ",\"provider\":" << quoted(mode)
+              << (success ? "true" : "false") << ",\"provider\":" << json_quote(mode)
               << ",\"cycles_planned\":" << cycles << ",\"cycles_completed\":" << totals.cycles
               << ",\"frames_completed\":" << totals.frames << ",\"checksum\":" << totals.checksum
               << ",\"gray_conversions\":" << totals.gray << ",\"zero_budget_denials\":" << totals.denials
@@ -380,6 +347,6 @@ int main(int argc, char **argv) {
               << ",\"diagnostic_duration_ns\":" << duration << ",\"hold_ms\":" << hold_ms
               << ",\"wall_limit_ms\":" << wall_ms << ",\"rss_pss_bytes\":null,\"energy\":null"
               << ",\"minimum_active_duration_ms\":" << minimum_ms << ",\"active_loop_duration_ns\":" << active_ns
-              << ",\"performance_qualification\":\"NOT_STARTED\",\"error\":" << quoted(failure) << "}\n";
+              << ",\"performance_qualification\":\"NOT_STARTED\",\"error\":" << json_quote(failure) << "}\n";
     return success ? 0 : 1;
 }

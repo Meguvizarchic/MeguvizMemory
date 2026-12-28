@@ -14,6 +14,8 @@ extern "C" {
 #endif
 /* Implemented by the Android JNI composition, not core. It owns a controller
  * registration, not domain storage. The same final mgmem runtime must be used.
+ * NULL out_registration returns INVALID_ARGUMENT; otherwise *out_registration
+ * is zeroed on failure. Registration ID exhaustion returns OUT_OF_MEMORY.
  * Java wraps the returned monotonic ID with fromNativeRegistration; it is not
  * an address and must not be cast or persisted across process/runtime lifetime. */
 MGMEM_PRESSURE_API mgmem_status mgmem_android_pressure_register_v1(mgmem_domain *domain,
@@ -22,6 +24,7 @@ MGMEM_PRESSURE_API mgmem_status mgmem_android_pressure_register_v1(mgmem_domain 
 /* Async detach/close. MGMEM_OK confirms cleanup admission, not completion;
  * MGMEM_BUSY means another admission is still in progress and may be retried.
  * MGMEM_OUT_OF_MEMORY means worker construction failed before admission.
+ * Zero, unknown, or already-reaped registrations return MGMEM_IS_CLOSED.
  * For external registrations it never closes the foreign domain. Owned Java
  * factory registrations include their domain's quiet close. See the Android
  * pressure contract for lifecycle and exceptional thread-resource limits. */

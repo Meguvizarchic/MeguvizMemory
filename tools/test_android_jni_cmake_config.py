@@ -394,6 +394,53 @@ class AndroidJniConfig(unittest.TestCase):
                        'find_package(MeguvizMemory CONFIG REQUIRED COMPONENTS android_jni)\n', False,
                        'Android JNI is not installed for the requested Android ABI')
 
+    def test_existing_jni_legacy_generic_link_is_rejected_on_first_find(self):
+        first = create_sdk(self.root / 'first').as_posix()
+        create_sdk(self.root / 'second')
+        jni = (self.root / 'first/lib/libmgmem_pressure_jni.so').as_posix()
+        other = (self.root / 'second/lib/libmgmem.so').as_posix()
+        self.configure('add_library(MeguvizMemory::android_jni SHARED IMPORTED)\n'
+                       'set_target_properties(MeguvizMemory::android_jni PROPERTIES IMPORTED_CONFIGURATIONS RELEASE\n'
+                       f'  IMPORTED_LOCATION_RELEASE "{jni}" INTERFACE_LINK_LIBRARIES "MeguvizMemory::mgmem"\n'
+                       f'  IMPORTED_LINK_INTERFACE_LIBRARIES "{other}")\n'
+                       f'set(MeguvizMemory_DIR "{first}")\n'
+                       'find_package(MeguvizMemory CONFIG REQUIRED COMPONENTS android_jni)\n', False,
+                       'Android JNI is not installed for the requested Android ABI')
+
+    def test_existing_jni_legacy_release_link_is_rejected(self):
+        first = create_sdk(self.root / 'first').as_posix()
+        create_sdk(self.root / 'second')
+        other = (self.root / 'second/lib/libmgmem.so').as_posix()
+        self.configure(f'set(MeguvizMemory_DIR "{first}")\n'
+                       'find_package(MeguvizMemory CONFIG REQUIRED COMPONENTS android_jni)\n'
+                       f'set_target_properties(MeguvizMemory::android_jni PROPERTIES IMPORTED_LINK_INTERFACE_LIBRARIES_RELEASE "{other}")\n'
+                       'find_package(MeguvizMemory CONFIG REQUIRED COMPONENTS android_jni)\n', False,
+                       'Android JNI is not installed for the requested Android ABI')
+
+    def test_mapped_unlisted_jni_legacy_link_is_rejected(self):
+        first = create_sdk(self.root / 'first').as_posix()
+        create_sdk(self.root / 'second')
+        jni = (self.root / 'first/lib/libmgmem_pressure_jni.so').as_posix()
+        other = (self.root / 'second/lib/libmgmem.so').as_posix()
+        self.configure(f'set(MeguvizMemory_DIR "{first}")\n'
+                       'find_package(MeguvizMemory CONFIG REQUIRED COMPONENTS android_jni)\n'
+                       'set_target_properties(MeguvizMemory::android_jni PROPERTIES MAP_IMPORTED_CONFIG_DEBUG OTHER\n'
+                       f'  IMPORTED_LOCATION_OTHER "{jni}" IMPORTED_LINK_INTERFACE_LIBRARIES_OTHER "{other}")\n'
+                       'find_package(MeguvizMemory CONFIG REQUIRED COMPONENTS android_jni)\n', False,
+                       'Android JNI is not installed for the requested Android ABI')
+
+    def test_first_import_jni_legacy_link_fails_default_find(self):
+        first = create_sdk(self.root / 'first')
+        create_sdk(self.root / 'second')
+        other = (self.root / 'second/lib/libmgmem.so').as_posix()
+        (first / 'MeguvizMemoryAndroidJniTargets.cmake').write_text(
+            JNI_TARGETS.replace('INTERFACE_LINK_LIBRARIES "MeguvizMemory::mgmem"',
+                                f'INTERFACE_LINK_LIBRARIES "MeguvizMemory::mgmem" IMPORTED_LINK_INTERFACE_LIBRARIES "{other}"'),
+            encoding='utf-8')
+        self.configure(f'set(MeguvizMemory_DIR "{first.as_posix()}")\n'
+                       'find_package(MeguvizMemory CONFIG REQUIRED)\n', False,
+                       'Android JNI target is incompatible with this package')
+
     def test_host_configuration_does_not_expose_android_elf_target(self):
         directory = create_sdk(self.root / 'a').as_posix()
         self.configure(f'set(MeguvizMemory_DIR "{directory}")\nfind_package(MeguvizMemory CONFIG REQUIRED)\n'

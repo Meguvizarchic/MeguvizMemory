@@ -41,7 +41,10 @@ public final class MemoryPressureAdapter implements ComponentCallbacks2, AutoClo
         try { this.context.registerComponentCallbacks(this); }
         catch (RuntimeException | Error error) {
             closed = true;
-            try { backend.beginClose(); } catch (RuntimeException cleanup) { error.addSuppressed(cleanup); }
+            try { backend.beginClose(); }
+            catch (Throwable cleanup) {
+                try { error.addSuppressed(cleanup); } catch (Throwable ignored) {}
+            }
             throw error;
         }
     }
@@ -106,16 +109,28 @@ public final class MemoryPressureAdapter implements ComponentCallbacks2, AutoClo
         // Unregister outside state: framework callback completion/close may
         // reenter. Failed setup/cleanup admission remains explicitly retryable;
         // callbacks stay rejected and successful steps never run twice.
+        Throwable primary = null;
         try {
             try {
                 if (unregister) {
                     context.unregisterComponentCallbacks(this);
                     synchronized (state) { unregistered = true; }
                 }
+            } catch (Throwable error) {
+                primary = error;
+                throw error;
             } finally {
                 if (cleanup) {
-                    backend.beginClose();
-                    synchronized (state) { cleanupAccepted = true; }
+                    try {
+                        backend.beginClose();
+                        synchronized (state) { cleanupAccepted = true; }
+                    } catch (Throwable error) {
+                        if (primary != null) {
+                            try { primary.addSuppressed(error); } catch (Throwable ignored) {}
+                        } else {
+                            throw error;
+                        }
+                    }
                 }
             }
         } finally { synchronized (state) { closeInProgress = false; closeThread = null; } }

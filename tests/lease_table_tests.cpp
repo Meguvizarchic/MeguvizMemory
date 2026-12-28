@@ -114,11 +114,20 @@ void erase_value(LeaseTable &table, Oracle &expected, uint64_t id, bool found_pa
 }
 
 size_t reference_home(uint64_t id, size_t mask) {
-    // Select controlled probe homes only. The correctness oracle is std::map;
-    // neither deletion nor insertion is reproduced in the test.
-    id = (id ^ (id >> 30)) * 0xbf58476d1ce4e5b9ull;
-    id = (id ^ (id >> 27)) * 0x94d049bb133111ebull;
-    return static_cast<size_t>(id ^ (id >> 31)) & mask;
+    // Match HandleTable::index Fibonacci hashing so white-box tests build true
+    // probe-home collisions and wraparound clusters; std::map remains the oracle.
+#if defined(_MSC_VER)
+    unsigned long highest = 0;
+# if defined(_WIN64)
+    _BitScanReverse64(&highest, static_cast<unsigned __int64>(mask));
+# else
+    _BitScanReverse(&highest, static_cast<unsigned long>(mask));
+# endif
+    const unsigned bits = static_cast<unsigned>(highest) + 1;
+#else
+    const unsigned bits = 64u - static_cast<unsigned>(__builtin_clzll(mask));
+#endif
+    return static_cast<size_t>((id * 0x9E3779B97F4A7C15ull) >> (64u - bits));
 }
 
 uint64_t next_home(uint64_t &cursor, size_t home) {
@@ -180,10 +189,16 @@ void test_scan_past_at_home_resident() {
     insert_value(table, expected, b);
     insert_value(table, expected, c);
     insert_value(table, expected, d); // Four live records require capacity 8.
+    // Verify the actual table laid out the exact A0/B1/C2/D3 contiguous cluster.
+    auto *slot_a = table.find(a);
+    auto *slot_b = table.find(b);
+    auto *slot_c = table.find(c);
+    auto *slot_d = table.find(d);
+    TABLE_CHECK(slot_b == slot_a + 1 && slot_c == slot_a + 2 && slot_d == slot_a + 3);
     // The cluster is A0/B1/C2/D3, with C at home. Deleting B must keep scanning
     // past C and make D reachable through the hole at 1.
     erase_value(table, expected, b, true);
-    TABLE_CHECK(table.find(d) != nullptr);
+    TABLE_CHECK(table.find(d) == slot_b && table.find(c) == slot_c);
     erase_value(table, expected, c, false);
     erase_value(table, expected, a, true);
     erase_value(table, expected, d, false);
@@ -198,6 +213,9 @@ void test_wraparound_cluster() {
     const auto c = next_home(cursor, 2);
     const auto anchor = next_home(cursor, 3);
     for (const auto id : {a, b, c, anchor}) insert_value(table, expected, id);
+    auto *slot_a = table.find(a);
+    auto *slot_anchor = table.find(anchor);
+    TABLE_CHECK(slot_anchor == slot_a + 3);
     erase_value(table, expected, a, false);
     erase_value(table, expected, b, true);
     erase_value(table, expected, c, false); // Keep the array live with anchor.
@@ -206,8 +224,12 @@ void test_wraparound_cluster() {
     const auto z = next_home(cursor, 6);
     for (const auto id : {x, y, z}) insert_value(table, expected, id);
     // The 6-home cluster occupies 6/7/0 and deletion crosses the mask boundary.
+    auto *slot_x = table.find(x);
+    auto *slot_y = table.find(y);
+    auto *slot_z = table.find(z);
+    TABLE_CHECK(slot_x == slot_a + 6 && slot_y == slot_a + 7 && slot_z == slot_a);
     erase_value(table, expected, x, true);
-    TABLE_CHECK(table.find(y) != nullptr && table.find(z) != nullptr);
+    TABLE_CHECK(table.find(y) == slot_x && table.find(z) == slot_y);
     erase_value(table, expected, z, false);
     erase_value(table, expected, anchor, true);
     erase_value(table, expected, y, false);
@@ -673,8 +695,11 @@ void test_backing_list_identity_splice_and_erase() {
 }
 
 void test_range_claim_lifecycle() {
-    const size_t base_default = default_claims.size();
-    const size_t base_foreign = foreign_claims.size();
+    auto &registry = range_registry();
+    const size_t base_default = registry.default_claim_count();
+    const size_t base_foreign = registry.foreign_claim_count();
+    const size_t base_index = registry.foreign_index_count();
+    const size_t base_ext_ids = registry.external_id_count();
     alignas(16) static unsigned char buffer[4096];
 
     Backing owned{};
@@ -710,21 +735,158 @@ void test_range_claim_lifecycle() {
     drop_claim(imported);
     TABLE_CHECK(claim_range(buffer + 1024, 64, other_external_id, overlapping) == MGMEM_BUSY);
 
-    // Churn moves claim nodes through the shared spare pool.
+    // Churn moves claim nodes through the spare pools.
     for (int index = 0; index < 600; ++index) {
         TABLE_CHECK(claim_range(buffer + 2048, 64, external_id, imported) == MGMEM_OK);
         drop_claim(imported);
         Backing churn{};
-        TABLE_CHECK(reserve_owned_claim(churn, false) == MGMEM_OK);
+        TABLE_CHECK(reserve_owned_claim(churn, false, static_cast<uint8_t>(index)) == MGMEM_OK);
         TABLE_CHECK(publish_owned_claim(churn, buffer + 256, 32, unsafe) == MGMEM_OK && !unsafe);
         drop_claim(churn);
     }
 
     drop_claim(owned);
     drop_claim(second);
-    TABLE_CHECK(default_claims.size() == base_default);
-    TABLE_CHECK(foreign_claims.size() == base_foreign);
-    TABLE_CHECK(range_spares.size() <= max_claim_spares);
+    TABLE_CHECK(registry.default_claim_count() == base_default);
+    TABLE_CHECK(registry.foreign_claim_count() == base_foreign);
+    TABLE_CHECK(registry.foreign_index_count() == base_index);
+    TABLE_CHECK(registry.external_id_count() == base_ext_ids);
+    TABLE_CHECK(registry.spare_claim_count() <= 2 * max_claim_spares);
+}
+
+void test_range_claim_boundaries() {
+    auto &registry = range_registry();
+    const size_t base_default = registry.default_claim_count();
+    const size_t base_foreign = registry.foreign_claim_count();
+    const size_t base_index = registry.foreign_index_count();
+    const size_t base_ext_ids = registry.external_id_count();
+    alignas(16) static unsigned char buffer[256];
+
+    // Touching half-open ranges [p, p+64) and [p+64, p+128) must not overlap.
+    Backing left_ext{}, right_ext{}, right_owned{};
+    TABLE_CHECK(claim_range(buffer, 64, 7001, left_ext) == MGMEM_OK);
+    TABLE_CHECK(claim_range(buffer + 64, 64, 7002, right_ext) == MGMEM_OK);
+    bool unsafe = true;
+    TABLE_CHECK(reserve_owned_claim(right_owned, true) == MGMEM_OK);
+    TABLE_CHECK(publish_owned_claim(right_owned, buffer + 128, 64, unsafe) == MGMEM_OK && !unsafe);
+    drop_claim(right_owned);
+    drop_claim(right_ext);
+    drop_claim(left_ext);
+
+    // Exact UINTPTR_MAX boundary (begin + bytes == UINTPTR_MAX) vs +1 overflow.
+    const uintptr_t near_max = std::numeric_limits<uintptr_t>::max() - 64;
+    const void *near_ptr = reinterpret_cast<const void *>(near_max);
+    Backing max_ext{}, bad_ext{};
+    TABLE_CHECK(claim_range(near_ptr, 64, 7003, max_ext) == MGMEM_OK);
+    drop_claim(max_ext);
+    TABLE_CHECK(claim_range(near_ptr, 65, 7004, bad_ext) == MGMEM_OVERFLOW && !bad_ext.claim_active);
+    TABLE_CHECK(claim_range(nullptr, 64, 7005, bad_ext) == MGMEM_OVERFLOW && !bad_ext.claim_active);
+    TABLE_CHECK(claim_range(buffer, 0, 7006, bad_ext) == MGMEM_OVERFLOW && !bad_ext.claim_active);
+
+    // publish_owned_claim edge paths: nullptr data, inactive claim, invalid range, exact max range.
+    Backing inactive{};
+    unsafe = true;
+    TABLE_CHECK(publish_owned_claim(inactive, nullptr, 64, unsafe) == MGMEM_OK && !unsafe);
+    TABLE_CHECK(publish_owned_claim(inactive, buffer, 64, unsafe) == MGMEM_PROVIDER_ERROR && unsafe);
+
+    Backing owned_max{};
+    TABLE_CHECK(reserve_owned_claim(owned_max, true) == MGMEM_OK);
+    unsafe = false;
+    TABLE_CHECK(publish_owned_claim(owned_max, const_cast<void *>(near_ptr), 65, unsafe) == MGMEM_PROVIDER_ERROR && unsafe);
+    drop_claim(owned_max);
+
+    TABLE_CHECK(reserve_owned_claim(owned_max, true) == MGMEM_OK);
+    unsafe = true;
+    TABLE_CHECK(publish_owned_claim(owned_max, const_cast<void *>(near_ptr), 64, unsafe) == MGMEM_OK && !unsafe);
+    drop_claim(owned_max);
+
+    TABLE_CHECK(registry.default_claim_count() == base_default);
+    TABLE_CHECK(registry.foreign_claim_count() == base_foreign);
+    TABLE_CHECK(registry.foreign_index_count() == base_index);
+    TABLE_CHECK(registry.external_id_count() == base_ext_ids);
+}
+
+void test_range_claim_index_and_shards() {
+    auto &registry = range_registry();
+    const size_t base_default = registry.default_claim_count();
+    const size_t base_foreign = registry.foreign_claim_count();
+    const size_t base_index = registry.foreign_index_count();
+    const size_t base_ext_ids = registry.external_id_count();
+    alignas(16) static unsigned char region[4096];
+
+    // Coalesced multi-block overlap: [0, 64) releasing + [64, 128) live must
+    // still reject a span [32, 96) that crosses past the releasing predecessor.
+    Backing first{}, second{}, probe{};
+    TABLE_CHECK(claim_range(region, 64, 8001, first) == MGMEM_OK);
+    TABLE_CHECK(claim_range(region + 64, 64, 8002, second) == MGMEM_OK);
+    releasing_claim(first, true);
+    bool unsafe = false;
+    TABLE_CHECK(reserve_owned_claim(probe, false, 3) == MGMEM_OK);
+    TABLE_CHECK(publish_owned_claim(probe, region + 32, 64, unsafe) == MGMEM_PROVIDER_ERROR && unsafe);
+    drop_claim(probe);
+
+    // Custom provider overlapping a releasing foreign claim succeeds into
+    // overlap_claims without breaking foreign_map disjointness, and blocks new
+    // imports on that address even after the releasing claim is dropped.
+    Backing custom_overlap{};
+    TABLE_CHECK(reserve_owned_claim(custom_overlap, true) == MGMEM_OK);
+    TABLE_CHECK(publish_owned_claim(custom_overlap, region + 16, 32, unsafe) == MGMEM_OK && !unsafe);
+    drop_claim(first);
+    Backing rejected_import{};
+    TABLE_CHECK(claim_range(region + 24, 16, 8003, rejected_import) == MGMEM_BUSY);
+    drop_claim(custom_overlap);
+    drop_claim(second);
+
+    // Populate all default shards and verify cross-shard import rejection.
+    std::array<Backing, default_claim_shards> sharded{};
+    for (size_t s = 0; s < default_claim_shards; ++s) {
+        TABLE_CHECK(reserve_owned_claim(sharded[s], false, static_cast<uint8_t>(s)) == MGMEM_OK);
+        TABLE_CHECK(publish_owned_claim(sharded[s], region + s * 64, 32, unsafe) == MGMEM_OK && !unsafe);
+    }
+    for (size_t s = 0; s < default_claim_shards; ++s) {
+        Backing conflict{};
+        TABLE_CHECK(claim_range(region + s * 64 + 8, 16, 9000 + s, conflict) == MGMEM_BUSY);
+        Backing gap{};
+        TABLE_CHECK(claim_range(region + s * 64 + 32, 32, 9100 + s, gap) == MGMEM_OK);
+        drop_claim(gap);
+    }
+    for (size_t s = 0; s < default_claim_shards; ++s) drop_claim(sharded[s]);
+
+    TABLE_CHECK(registry.default_claim_count() == base_default);
+    TABLE_CHECK(registry.foreign_claim_count() == base_foreign);
+    TABLE_CHECK(registry.foreign_index_count() == base_index);
+    TABLE_CHECK(registry.external_id_count() == base_ext_ids);
+}
+
+void test_handle_table_extremes() {
+    LeaseTable table;
+    Oracle expected;
+    // Empty table: absent erase and find(0) must be safe no-ops.
+    TABLE_CHECK(table.find(0) == nullptr && table.find(max_u64) == nullptr);
+    table.erase(0);
+    table.erase(max_u64);
+    check_table(table, expected);
+
+    // Single-slot extreme ID (UINT64_MAX) + absent erase.
+    insert_value(table, expected, max_u64);
+    table.erase(0);
+    table.erase(max_u64 - 1);
+    check_table(table, expected);
+
+    // Grown array containing UINT64_MAX, UINT64_MAX - 1, and low IDs.
+    insert_value(table, expected, max_u64 - 1);
+    insert_value(table, expected, 1);
+    insert_value(table, expected, 2);
+    table.erase(0);
+    table.erase(max_u64 - 2);
+    check_table(table, expected);
+
+    erase_value(table, expected, max_u64, true);
+    erase_value(table, expected, 1, false);
+    erase_value(table, expected, max_u64 - 1, true);
+    erase_value(table, expected, 2, false);
+    table.release_storage();
+    check_table(table, expected);
 }
 }
 
@@ -743,7 +905,10 @@ int main() {
         {"lease_capacity_prediction_lifecycle", test_lease_capacity_prediction_lifecycle},
         {"owner_capacity_prediction_lifecycle", test_owner_capacity_prediction_lifecycle},
         {"backing_list_identity_splice_and_erase", test_backing_list_identity_splice_and_erase},
-        {"range_claim_lifecycle", test_range_claim_lifecycle}
+        {"range_claim_lifecycle", test_range_claim_lifecycle},
+        {"range_claim_boundaries", test_range_claim_boundaries},
+        {"range_claim_index_and_shards", test_range_claim_index_and_shards},
+        {"handle_table_extremes", test_handle_table_extremes}
     };
     for (const auto &test : tests) {
         test.run();

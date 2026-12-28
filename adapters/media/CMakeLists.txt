@@ -8,6 +8,9 @@ find_package(MeguvizMedia CONFIG REQUIRED)
 
 add_library(mgmem_media_read_bridge STATIC src/media_read_bridge.cpp)
 target_compile_features(mgmem_media_read_bridge PUBLIC cxx_std_17)
+target_compile_options(mgmem_media_read_bridge PRIVATE
+  "$<$<CXX_COMPILER_ID:MSVC>:/W4;/permissive-;/utf-8>"
+  "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
 target_include_directories(mgmem_media_read_bridge PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
@@ -19,6 +22,9 @@ add_library(MeguvizMemoryMediaReadBridge::read_bridge ALIAS mgmem_media_read_bri
 if(TARGET MeguvizMemoryComputeReadBridge::arena_read_bridge)
   add_library(mgmem_media_arena_read_bridge STATIC src/media_arena_read_bridge.cpp)
   target_compile_features(mgmem_media_arena_read_bridge PUBLIC cxx_std_17)
+  target_compile_options(mgmem_media_arena_read_bridge PRIVATE
+    "$<$<CXX_COMPILER_ID:MSVC>:/W4;/permissive-;/utf-8>"
+    "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
   target_link_libraries(mgmem_media_arena_read_bridge PUBLIC mgmem_media_read_bridge MeguvizMemoryComputeReadBridge::arena_read_bridge)
   set_target_properties(mgmem_media_arena_read_bridge PROPERTIES EXPORT_NAME arena_read_bridge CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON)
   add_library(MeguvizMemoryMediaReadBridge::arena_read_bridge ALIAS mgmem_media_arena_read_bridge)

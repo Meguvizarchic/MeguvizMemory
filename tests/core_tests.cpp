@@ -19,6 +19,7 @@
 #include <map>
 #include <mutex>
 #include <new>
+#include <stdexcept>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -295,7 +296,7 @@ void test_system_budget_and_layout() {
     CHECK(mgmem_domain_drain_v1(domain, 0) == MGMEM_INVALID_ARGUMENT);
     CHECK(mgmem_domain_collect_v1(domain) == MGMEM_INVALID_ARGUMENT);
     CHECK(mgmem_domain_destroy_v1(domain) == MGMEM_BUSY);
-    mgmem_handle_v1 failed{9, 9};
+    mgmem_handle_v1 failed{9, 9, 0};
     CHECK(mgmem_allocate_v1(domain, 0, 16, &failed) == MGMEM_INVALID_ARGUMENT && failed.id == 0);
     CHECK(mgmem_allocate_v1(domain, 8, 3, &failed) == MGMEM_INVALID_ARGUMENT);
     CHECK(mgmem_allocate_v1(domain, 8, 0, &failed) == MGMEM_INVALID_ARGUMENT);
@@ -340,7 +341,7 @@ void test_provider_oom_and_pairing() {
         std::lock_guard<std::mutex> lock(provider.mutex);
         provider.fail_next = true;
     }
-    mgmem_handle_v1 failed{7, 7};
+    mgmem_handle_v1 failed{7, 7, 0};
     CHECK(mgmem_allocate_v1(domain, 128, 64, &failed) == MGMEM_OUT_OF_MEMORY);
     CHECK(failed.domain_id == 0 && failed.id == 0);
     {
@@ -375,7 +376,7 @@ void test_allocate_close_race() {
     config.provider = &table;
     auto *domain = create(config);
     mgmem_status late_status = MGMEM_OK;
-    mgmem_handle_v1 late_handle{1, 1};
+    mgmem_handle_v1 late_handle{1, 1, 0};
     std::thread allocator([&] { late_status = mgmem_allocate_v1(domain, 64, 16, &late_handle); });
     provider.wait_for_entry();
     const auto pending = snapshot(domain);
@@ -1148,6 +1149,306 @@ void test_concurrent_stress() {
     close(domain);
 }
 
+void test_abi_forged_structs_and_null_handles() {
+    mgmem_domain *domain = nullptr;
+    auto config = options();
+    config.struct_size = sizeof(config) - 1;
+    CHECK(mgmem_domain_create_v1(&config, &domain) == MGMEM_INVALID_ARGUMENT && !domain);
+    config = options();
+    config.struct_size = sizeof(config) + 8;
+    CHECK(mgmem_domain_create_v1(&config, &domain) == MGMEM_OK && domain != nullptr);
+    close(domain);
+    domain = nullptr;
+    config = options();
+    config.abi_major = 0;
+    CHECK(mgmem_domain_create_v1(&config, &domain) == MGMEM_UNSUPPORTED && !domain);
+    config = options();
+    config.mode = 2;
+    CHECK(mgmem_domain_create_v1(&config, &domain) == MGMEM_INVALID_ARGUMENT && !domain);
+    config = options();
+    config.mode = std::numeric_limits<uint32_t>::max();
+    CHECK(mgmem_domain_create_v1(&config, &domain) == MGMEM_INVALID_ARGUMENT && !domain);
+    config = options(MGMEM_ARENA, 64, std::numeric_limits<uint64_t>::max());
+    CHECK(mgmem_domain_create_v1(&config, &domain) == MGMEM_OK && domain != nullptr);
+    mgmem_handle_v1 rejected{};
+    CHECK(mgmem_allocate_v1(domain, 16, 16, &rejected) == MGMEM_OUT_OF_BUDGET && rejected.id == 0);
+    close(domain);
+
+    Provider provider;
+    auto table = provider.table();
+    config = options();
+    config.provider = &table;
+    table.struct_size = sizeof(table) - 1;
+    CHECK(mgmem_domain_create_v1(&config, &domain) == MGMEM_INVALID_ARGUMENT && !domain);
+    table = provider.table();
+    table.abi_major = MGMEM_ABI_MAJOR + 1;
+    CHECK(mgmem_domain_create_v1(&config, &domain) == MGMEM_UNSUPPORTED && !domain);
+    table = provider.table();
+    table.abi_minor = MGMEM_ABI_MINOR + 1;
+    CHECK(mgmem_domain_create_v1(&config, &domain) == MGMEM_UNSUPPORTED && !domain);
+    table = provider.table();
+    table.allocate = nullptr;
+    CHECK(mgmem_domain_create_v1(&config, &domain) == MGMEM_INVALID_ARGUMENT && !domain);
+    table = provider.table();
+    table.retain = nullptr;
+    CHECK(mgmem_domain_create_v1(&config, &domain) == MGMEM_INVALID_ARGUMENT && !domain);
+    table = provider.table();
+    table.release = nullptr;
+    CHECK(mgmem_domain_create_v1(&config, &domain) == MGMEM_INVALID_ARGUMENT && !domain);
+    CHECK(provider.retains == 0);
+
+    mgmem_handle_v1 zero_handle{};
+    mgmem_borrow_v1 out_borrow{};
+    mgmem_snapshot_v1 snap{};
+    mgmem_import_snapshot_v1 imp_snap{};
+    CHECK(mgmem_release_v1(nullptr, zero_handle) == MGMEM_INVALID_ARGUMENT);
+    CHECK(mgmem_borrow_acquire_v1(nullptr, zero_handle, 0, 1, MGMEM_READ, &out_borrow) == MGMEM_INVALID_ARGUMENT);
+    CHECK(mgmem_borrow_release_v1(nullptr, zero_handle) == MGMEM_INVALID_ARGUMENT);
+    CHECK(mgmem_domain_set_budget_v1(nullptr, 1) == MGMEM_INVALID_ARGUMENT);
+    CHECK(mgmem_arena_reset_v1(nullptr) == MGMEM_INVALID_ARGUMENT);
+    CHECK(mgmem_domain_trim_v1(nullptr) == MGMEM_INVALID_ARGUMENT);
+    CHECK(mgmem_domain_begin_close_v1(nullptr) == MGMEM_INVALID_ARGUMENT);
+    CHECK(mgmem_domain_collect_v1(nullptr) == MGMEM_INVALID_ARGUMENT);
+    CHECK(mgmem_domain_drain_v1(nullptr, 0) == MGMEM_INVALID_ARGUMENT);
+    CHECK(mgmem_domain_destroy_v1(nullptr) == MGMEM_INVALID_ARGUMENT);
+    CHECK(mgmem_domain_snapshot_v1(nullptr, &snap, sizeof(snap)) == MGMEM_INVALID_ARGUMENT);
+    CHECK(mgmem_domain_import_snapshot_v1(nullptr, &imp_snap, sizeof(imp_snap)) == MGMEM_INVALID_ARGUMENT);
+
+    domain = create(options(MGMEM_SYSTEM, 128));
+    CHECK(mgmem_borrow_acquire_v1(domain, zero_handle, 0, 1, MGMEM_READ, nullptr) == MGMEM_INVALID_ARGUMENT);
+    CHECK(mgmem_domain_snapshot_v1(domain, nullptr, sizeof(snap)) == MGMEM_INVALID_ARGUMENT);
+    CHECK(mgmem_domain_snapshot_v1(domain, &snap, 0) == MGMEM_INVALID_ARGUMENT);
+    CHECK(mgmem_domain_snapshot_v1(domain, &snap, sizeof(snap) + 8) == MGMEM_OK);
+    CHECK(mgmem_domain_import_snapshot_v1(domain, nullptr, sizeof(imp_snap)) == MGMEM_INVALID_ARGUMENT);
+    CHECK(mgmem_domain_import_snapshot_v1(domain, &imp_snap, 0) == MGMEM_INVALID_ARGUMENT);
+    CHECK(mgmem_domain_import_snapshot_v1(domain, &imp_snap, sizeof(imp_snap) - 1) == MGMEM_INVALID_ARGUMENT);
+    CHECK(mgmem_domain_import_snapshot_v1(domain, &imp_snap, sizeof(imp_snap) + 8) == MGMEM_OK);
+    const mgmem_handle_v1 max_id_handle{snapshot(domain).domain_id, std::numeric_limits<uint64_t>::max(), mgmem_runtime_origin_v1()};
+    CHECK(mgmem_release_v1(domain, max_id_handle) == MGMEM_STALE_HANDLE);
+    CHECK(mgmem_borrow_acquire_v1(domain, max_id_handle, 0, 1, MGMEM_READ, &out_borrow) == MGMEM_STALE_HANDLE);
+    CHECK(mgmem_borrow_release_v1(domain, max_id_handle) == MGMEM_STALE_HANDLE);
+    close(domain);
+}
+
+void test_arithmetic_and_alignment_extremes() {
+    constexpr uint64_t umax = std::numeric_limits<uint64_t>::max();
+    constexpr uint64_t msb = uint64_t{1} << 63;
+    uint64_t out = 77;
+    CHECK(mgmem_checked_mul_v1(umax, 0, &out) == MGMEM_OK && out == 0);
+    CHECK(mgmem_checked_mul_v1(umax / 2, 2, &out) == MGMEM_OK && out == umax - 1);
+    CHECK(mgmem_checked_mul_v1(umax / 2 + 1, 2, &out) == MGMEM_OVERFLOW && out == 0);
+    CHECK(mgmem_checked_round_up_v1(0, msb, &out) == MGMEM_OK && out == 0);
+    CHECK(mgmem_checked_round_up_v1(1, msb, &out) == MGMEM_OK && out == msb);
+    CHECK(mgmem_checked_round_up_v1(msb, msb, &out) == MGMEM_OK && out == msb);
+    CHECK(mgmem_checked_round_up_v1(msb + 1, msb, &out) == MGMEM_OVERFLOW && out == 0);
+
+    auto *domain = create(options(MGMEM_ARENA, umax, 128));
+    mgmem_handle_v1 rejected{};
+    const auto seed = allocate(domain, 16, 16);
+    CHECK(mgmem_allocate_v1(domain, umax, 16, &rejected) == MGMEM_OVERFLOW && rejected.id == 0);
+    CHECK(mgmem_release_v1(domain, seed) == MGMEM_OK);
+    CHECK(mgmem_allocate_v1(domain, 8, umax, &rejected) == MGMEM_INVALID_ARGUMENT && rejected.id == 0);
+    // Test 1<<63 alignment with a custom provider to avoid default allocator ASan size/alignment aborts.
+    struct AlignCheckProvider {
+        uint64_t seen_alignment = 0;
+        static mgmem_status allocate(void *ctx, uint64_t, uint64_t alignment, void **out) {
+            static_cast<AlignCheckProvider *>(ctx)->seen_alignment = alignment;
+            *out = nullptr;
+            return MGMEM_OUT_OF_MEMORY;
+        }
+        static void deallocate(void *, void *, uint64_t, uint64_t) {}
+        static void retain(void *) {}
+        static void release(void *) {}
+    } align_probe;
+    mgmem_provider_v1 align_table{sizeof(align_table), MGMEM_ABI_MAJOR, MGMEM_ABI_MINOR, 0, &align_probe,
+        AlignCheckProvider::allocate, AlignCheckProvider::deallocate, AlignCheckProvider::retain, AlignCheckProvider::release};
+    auto align_cfg = options(MGMEM_SYSTEM, 1024); align_cfg.provider = &align_table;
+    auto *align_dom = create(align_cfg);
+    CHECK(mgmem_allocate_v1(align_dom, 8, msb, &rejected) == (sizeof(size_t) < sizeof(uint64_t) ? MGMEM_OVERFLOW : MGMEM_OUT_OF_MEMORY) && rejected.id == 0);
+    CHECK(sizeof(size_t) < sizeof(uint64_t) ? align_probe.seen_alignment == 0 : align_probe.seen_alignment == msb);
+    close(align_dom);
+    // Undersized alignments clamp to pointer alignment; oversized arena request gets a dedicated chunk.
+    const auto small1 = allocate(domain, 16, 1);
+    const auto small2 = allocate(domain, 16, 2);
+    const auto small4 = allocate(domain, 16, 4);
+    const auto big = allocate(domain, 512, 64);
+    auto v1 = borrow(domain, small1, 16, MGMEM_READ);
+    auto v2 = borrow(domain, small2, 16, MGMEM_READ);
+    auto v4 = borrow(domain, small4, 16, MGMEM_READ);
+    auto vb = borrow(domain, big, 512, MGMEM_READ);
+    CHECK(reinterpret_cast<uintptr_t>(v1.data) % sizeof(void *) == 0);
+    CHECK(reinterpret_cast<uintptr_t>(v2.data) % sizeof(void *) == 0);
+    CHECK(reinterpret_cast<uintptr_t>(v4.data) % sizeof(void *) == 0);
+    CHECK(reinterpret_cast<uintptr_t>(vb.data) % 64 == 0);
+    for (const auto &v : {v1, v2, v4, vb}) CHECK(mgmem_borrow_release_v1(domain, v.lease) == MGMEM_OK);
+    for (const auto &h : {small1, small2, small4, big}) CHECK(mgmem_release_v1(domain, h) == MGMEM_OK);
+    const auto max_ms = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::duration::max() / 4).count());
+    CHECK(mgmem_domain_begin_close_v1(domain) == MGMEM_OK);
+    CHECK(mgmem_domain_drain_v1(domain, max_ms + 1) == MGMEM_OVERFLOW);
+    CHECK(mgmem_domain_collect_v1(domain) == MGMEM_OK);
+    CHECK(mgmem_domain_drain_v1(domain, 0) == MGMEM_OK);
+    CHECK(mgmem_domain_destroy_v1(domain) == MGMEM_OK);
+}
+
+void test_hostile_provider_non_poison_and_destroy_reentry() {
+    // [P2] provider.retain throwing std::bad_alloc or unknown exception maps to MGMEM_PROVIDER_ERROR.
+    for (unsigned mode = 0; mode < 2; ++mode) {
+        struct BadRetain {
+            static mgmem_status allocate(void *, uint64_t, uint64_t, void **out) { *out = nullptr; return MGMEM_OUT_OF_MEMORY; }
+            static void deallocate(void *, void *, uint64_t, uint64_t) {}
+            static void retain_oom(void *) { throw std::bad_alloc(); }
+            static void retain_int(void *) { throw 42; }
+            static void release(void *) {}
+        };
+        mgmem_provider_v1 table{sizeof(table), MGMEM_ABI_MAJOR, MGMEM_ABI_MINOR, 0, nullptr,
+            BadRetain::allocate, BadRetain::deallocate,
+            mode == 0 ? BadRetain::retain_oom : BadRetain::retain_int, BadRetain::release};
+        auto config = options(); config.provider = &table;
+        mgmem_domain *domain = nullptr;
+        CHECK(mgmem_domain_create_v1(&config, &domain) == MGMEM_PROVIDER_ERROR && !domain);
+    }
+
+    // allocate returning OK+nullptr, misaligned pointer, or invalid status code (> TIMEOUT) without poisoning.
+    struct QuirkyProvider {
+        unsigned mode = 0;
+        std::atomic<unsigned> deallocations{0};
+        void *raw = nullptr;
+        static mgmem_status allocate(void *ctx, uint64_t bytes, uint64_t alignment, void **out) {
+            auto &self = *static_cast<QuirkyProvider *>(ctx);
+            *out = nullptr;
+            if (self.mode == 0) return MGMEM_OK; // Violates OK => non-null.
+            if (self.mode == 1) {
+                self.raw = Provider::native_allocate(bytes + alignment, alignment);
+                if (!self.raw) return MGMEM_OUT_OF_MEMORY;
+                *out = static_cast<unsigned char *>(self.raw) + 1;
+                return MGMEM_OK;
+            }
+            return static_cast<mgmem_status>(999); // Unknown status normalized to PROVIDER_ERROR.
+        }
+        static void deallocate(void *ctx, void *address, uint64_t, uint64_t) {
+            auto &self = *static_cast<QuirkyProvider *>(ctx);
+            ++self.deallocations;
+            if (self.mode == 1) {
+                CHECK(address == static_cast<unsigned char *>(self.raw) + 1);
+                Provider::native_free(self.raw);
+                self.raw = nullptr;
+            }
+        }
+        static void retain(void *) {}
+        static void release(void *) {}
+    } quirky;
+    mgmem_provider_v1 qtable{sizeof(qtable), MGMEM_ABI_MAJOR, MGMEM_ABI_MINOR, 0, &quirky,
+        QuirkyProvider::allocate, QuirkyProvider::deallocate, QuirkyProvider::retain, QuirkyProvider::release};
+    auto qconfig = options(MGMEM_SYSTEM, 1024); qconfig.provider = &qtable;
+    auto *qd = create(qconfig);
+    mgmem_handle_v1 h{};
+    for (unsigned mode = 0; mode < 3; ++mode) {
+        quirky.mode = mode;
+        CHECK(mgmem_allocate_v1(qd, 64, 64, &h) == MGMEM_PROVIDER_ERROR && h.id == 0);
+        CHECK(snapshot(qd).reserved_bytes == 0 && snapshot(qd).backing_bytes == 0);
+        mgmem_import_snapshot_v1 imp{};
+        CHECK(mgmem_domain_import_snapshot_v1(qd, &imp, sizeof(imp)) == MGMEM_OK && imp.poisoned == 0);
+    }
+    CHECK(quirky.deallocations == 1);
+    close(qd);
+
+    // [C3] provider.release throwing or reentering destroy_v1 must return BUSY/PROVIDER_ERROR without double free.
+    struct ReenterDestroy {
+        mgmem_domain *target = nullptr;
+        bool throw_on_release = false;
+        unsigned releases = 0;
+        mgmem_status nested_status = MGMEM_OK;
+        static mgmem_status allocate(void *, uint64_t, uint64_t, void **out) { *out = nullptr; return MGMEM_OUT_OF_MEMORY; }
+        static void deallocate(void *, void *, uint64_t, uint64_t) {}
+        static void retain(void *) {}
+        static void release(void *ctx) {
+            auto &self = *static_cast<ReenterDestroy *>(ctx);
+            ++self.releases;
+            if (self.target) self.nested_status = mgmem_domain_destroy_v1(self.target);
+            if (self.throw_on_release) throw std::runtime_error("destroy release throw");
+        }
+    } rd;
+    mgmem_provider_v1 rtable{sizeof(rtable), MGMEM_ABI_MAJOR, MGMEM_ABI_MINOR, 0, &rd,
+        ReenterDestroy::allocate, ReenterDestroy::deallocate, ReenterDestroy::retain, ReenterDestroy::release};
+    auto rconfig = options(); rconfig.provider = &rtable;
+    auto *dom = create(rconfig);
+    rd.target = dom;
+    rd.throw_on_release = true;
+    CHECK(mgmem_domain_begin_close_v1(dom) == MGMEM_OK);
+    CHECK(mgmem_domain_collect_v1(dom) == MGMEM_OK);
+    CHECK(mgmem_domain_drain_v1(dom, 0) == MGMEM_OK);
+    CHECK(mgmem_domain_destroy_v1(dom) == MGMEM_PROVIDER_ERROR);
+    CHECK(rd.releases == 1 && rd.nested_status == MGMEM_BUSY);
+}
+
+void test_pending_handle_and_arena_concurrent_lifecycle() {
+    Provider provider;
+    provider.block_next = true;
+    auto table = provider.table();
+    auto config = options(MGMEM_ARENA, 4096, 256);
+    config.provider = &table;
+    auto *domain = create(config);
+    mgmem_handle_v1 pending{};
+    mgmem_status pending_status = MGMEM_PROVIDER_ERROR;
+    std::thread pending_alloc([&] { pending_status = mgmem_allocate_v1(domain, 64, 16, &pending); });
+    provider.wait_for_entry();
+    const mgmem_handle_v1 guessed{snapshot(domain).domain_id, 1, mgmem_runtime_origin_v1()};
+    mgmem_borrow_v1 denied_borrow{};
+    CHECK(mgmem_release_v1(domain, guessed) == MGMEM_STALE_HANDLE);
+    CHECK(mgmem_borrow_acquire_v1(domain, guessed, 0, 1, MGMEM_READ, &denied_borrow) == MGMEM_STALE_HANDLE);
+    CHECK(mgmem_arena_reset_v1(domain) == MGMEM_BUSY);
+    CHECK(mgmem_domain_trim_v1(domain) == MGMEM_BUSY);
+    CHECK(mgmem_domain_collect_v1(domain) == MGMEM_INVALID_ARGUMENT);
+    provider.unblock();
+    pending_alloc.join();
+    CHECK(pending_status == MGMEM_OK);
+    CHECK(mgmem_release_v1(domain, pending) == MGMEM_OK);
+    CHECK(mgmem_arena_reset_v1(domain) == MGMEM_OK);
+
+    // Concurrent arena allocate/borrow/release racing reset/trim/set_budget/snapshot.
+    std::atomic<bool> stop{false};
+    std::vector<std::thread> workers;
+    for (unsigned w = 0; w < 4; ++w) {
+        workers.emplace_back([&, w] {
+            for (unsigned i = 0; i < 120; ++i) {
+                mgmem_handle_v1 owner{};
+                const auto st = mgmem_allocate_v1(domain, 16 + ((w * 13 + i * 7) % 96), 16, &owner);
+                if (st == MGMEM_OUT_OF_BUDGET || st == MGMEM_BUSY) continue;
+                CHECK(st == MGMEM_OK);
+                mgmem_borrow_v1 v{};
+                CHECK(mgmem_borrow_acquire_v1(domain, owner, 0, 16, MGMEM_WRITE, &v) == MGMEM_OK);
+                std::memset(v.data, static_cast<int>((w + i) & 0xff), 16);
+                CHECK(mgmem_borrow_release_v1(domain, v.lease) == MGMEM_OK);
+                CHECK(mgmem_release_v1(domain, owner) == MGMEM_OK);
+            }
+        });
+    }
+    std::thread maintainer([&] {
+        unsigned step = 0;
+        while (!stop.load(std::memory_order_acquire)) {
+            const auto rs = mgmem_arena_reset_v1(domain);
+            CHECK(rs == MGMEM_OK || rs == MGMEM_BUSY);
+            const auto ts = mgmem_domain_trim_v1(domain);
+            CHECK(ts == MGMEM_OK || ts == MGMEM_BUSY);
+            CHECK(mgmem_domain_set_budget_v1(domain, (step & 1) ? 4096 : 2048) == MGMEM_OK);
+            mgmem_snapshot_v1 seen{};
+            CHECK(mgmem_domain_snapshot_v1(domain, &seen, sizeof(seen)) == MGMEM_OK);
+            CHECK(seen.backing_bytes == seen.live_bytes + seen.retiring_bytes + seen.retained_bytes);
+            ++step;
+            std::this_thread::yield();
+        }
+    });
+    for (auto &t : workers) t.join();
+    stop.store(true, std::memory_order_release);
+    maintainer.join();
+    CHECK(mgmem_domain_set_budget_v1(domain, 4096) == MGMEM_OK);
+    CHECK(mgmem_arena_reset_v1(domain) == MGMEM_OK);
+    CHECK(mgmem_domain_trim_v1(domain) == MGMEM_OK);
+    close(domain);
+    CHECK(provider.active.empty() && provider.releases == 1);
+}
+
 struct Test { const char *name; void (*run)(); };
 } // namespace
 
@@ -1178,6 +1479,10 @@ int main(int argc, char **argv) {
     }
     if (argc == 2 && std::strcmp(argv[1], "--metadata-relocation") == 0) {
         test_pending_owner_metadata_relocation();
+        test_abi_forged_structs_and_null_handles();
+        test_arithmetic_and_alignment_extremes();
+        test_hostile_provider_non_poison_and_destroy_reentry();
+        test_pending_handle_and_arena_concurrent_lifecycle();
         std::printf("{\"suite\":\"mgmem-metadata-relocation\",\"tests\":1,\"checks\":%u,\"status\":\"PASS\"}\n",
                     checks.load());
         return 0;

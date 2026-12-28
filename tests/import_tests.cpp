@@ -114,6 +114,32 @@ void abi_validation_and_failure_atomicity() {
     bad=b;bad.capacity_bytes=0;CHECK(mgmem_import_external_v1(d,&bad,&out)==MGMEM_INVALID_ARGUMENT);
     bad=b;bad.data=reinterpret_cast<void *>(std::numeric_limits<uintptr_t>::max()-7);bad.alignment=1;bad.capacity_bytes=16;
     CHECK(mgmem_import_external_v1(d,&bad,&out)==MGMEM_OVERFLOW);
+    bad=b;bad.abi_major=0;CHECK(mgmem_import_external_v1(d,&bad,&out)==MGMEM_UNSUPPORTED);
+    bad=b;bad.abi_major=MGMEM_ABI_MAJOR+1;CHECK(mgmem_import_external_v1(d,&bad,&out)==MGMEM_UNSUPPORTED);
+    bad=b;bad.struct_size=sizeof(bad)-1;CHECK(mgmem_import_external_v1(d,&bad,&out)==MGMEM_INVALID_ARGUMENT);
+    bad=b;bad.struct_size=sizeof(bad)+8;CHECK(mgmem_domain_set_budget_v1(d,0)==MGMEM_OK);
+    CHECK(mgmem_import_external_v1(d,&bad,&out)==MGMEM_OUT_OF_BUDGET && o.retains==0);
+    bad=b;bad.reserved=1;CHECK(mgmem_import_external_v1(d,&bad,&out)==MGMEM_INVALID_ARGUMENT);
+    bad=b;bad.access=MGMEM_WRITE+1;CHECK(mgmem_import_external_v1(d,&bad,&out)==MGMEM_INVALID_ARGUMENT);
+    bad=b;bad.retain=nullptr;CHECK(mgmem_import_external_v1(d,&bad,&out)==MGMEM_INVALID_ARGUMENT);
+    bad=b;bad.release=nullptr;CHECK(mgmem_import_external_v1(d,&bad,&out)==MGMEM_INVALID_ARGUMENT);
+    bad=b;bad.alignment=0;CHECK(mgmem_import_external_v1(d,&bad,&out)==MGMEM_INVALID_ARGUMENT);
+    bad=b;bad.alignment=uint64_t{1}<<63;CHECK(mgmem_import_external_v1(d,&bad,&out)==MGMEM_INVALID_ARGUMENT);
+    bad=b;bad.capacity_bytes=std::numeric_limits<uint64_t>::max();bad.alignment=1;
+    CHECK(mgmem_import_external_v1(d,&bad,&out)==MGMEM_OVERFLOW);
+    // Exact upper bound base + capacity == UINTPTR_MAX passes overflow validation and hits soft budget 0.
+    bad=b;bad.data=reinterpret_cast<void *>(std::numeric_limits<uintptr_t>::max()-15);bad.alignment=1;bad.capacity_bytes=16;
+    CHECK(mgmem_import_external_v1(d,&bad,&out)==MGMEM_OVERFLOW);
+    bad.capacity_bytes=15;CHECK(mgmem_import_external_v1(d,&bad,&out)==MGMEM_OUT_OF_BUDGET && o.retains==0);
+    mgmem_external_buffer_checked_v1 short_checked{};short_checked.struct_size=sizeof(short_checked)-1;
+    CHECK(mgmem_import_external_checked_v1(d,&short_checked,&out)==MGMEM_INVALID_ARGUMENT);
+    mgmem_import_snapshot_v1 imp_snap{};
+    CHECK(mgmem_domain_import_snapshot_v1(nullptr,&imp_snap,sizeof(imp_snap))==MGMEM_INVALID_ARGUMENT);
+    CHECK(mgmem_domain_import_snapshot_v1(d,nullptr,sizeof(imp_snap))==MGMEM_INVALID_ARGUMENT);
+    CHECK(mgmem_domain_import_snapshot_v1(d,&imp_snap,0)==MGMEM_INVALID_ARGUMENT);
+    CHECK(mgmem_domain_import_snapshot_v1(d,&imp_snap,sizeof(imp_snap)-1)==MGMEM_INVALID_ARGUMENT);
+    CHECK(mgmem_domain_import_snapshot_v1(d,&imp_snap,sizeof(imp_snap)+8)==MGMEM_OK);
+    CHECK(mgmem_domain_set_budget_v1(d,512)==MGMEM_OK);
     CHECK(o.retains==0 && o.releases==0 && snapshot(d).backing_bytes==0);
     auto *arena=make(MGMEM_ARENA);CHECK(mgmem_import_external_v1(arena,&b,&out)==MGMEM_UNSUPPORTED);finish(arena);
     CHECK(mgmem_import_external_v1(d,&b,nullptr)==MGMEM_INVALID_ARGUMENT);
@@ -122,7 +148,19 @@ void abi_validation_and_failure_atomicity() {
     CHECK(mgmem_domain_set_budget_v1(d,512)==MGMEM_OK);o.failure=MGMEM_OUT_OF_MEMORY;
     CHECK(mgmem_import_external_v1(d,&b,&out)==MGMEM_OUT_OF_MEMORY && out.id==0);
     CHECK(o.retains==1 && o.releases==0 && o.refs==1 && snapshot(d).reserved_bytes==0);
-    o.failure=MGMEM_OK;auto h=acquire(d,o);CHECK(mgmem_release_v1(d,h)==MGMEM_OK);finish(d);CHECK(o.refs==1);
+    // Two domains racing to import the same external_id / region admit exactly one.
+    auto *second_domain=make();
+    o.failure=MGMEM_OK;
+    std::atomic<bool> go{false};
+    mgmem_status s1=MGMEM_PROVIDER_ERROR,s2=MGMEM_PROVIDER_ERROR;
+    mgmem_handle_v1 h1{},h2{};
+    std::thread t1([&]{while(!go.load(std::memory_order_acquire))std::this_thread::yield();auto desc=o.table();s1=mgmem_import_external_v1(d,&desc,&h1);});
+    std::thread t2([&]{while(!go.load(std::memory_order_acquire))std::this_thread::yield();auto desc=o.table();s2=mgmem_import_external_v1(second_domain,&desc,&h2);});
+    go.store(true,std::memory_order_release);t1.join();t2.join();
+    CHECK((s1==MGMEM_OK && s2==MGMEM_BUSY && h1.id!=0 && h2.id==0)||(s2==MGMEM_OK && s1==MGMEM_BUSY && h2.id!=0 && h1.id==0));
+    if(s1==MGMEM_OK)CHECK(mgmem_release_v1(d,h1)==MGMEM_OK);else CHECK(mgmem_release_v1(second_domain,h2)==MGMEM_OK);
+    finish(second_domain);
+    auto h=acquire(d,o);CHECK(mgmem_release_v1(d,h)==MGMEM_OK);finish(d);CHECK(o.refs==1);
 }
 
 void readonly_views_identity_and_unique_charge() {
@@ -380,6 +418,104 @@ void poison_case(const char *name) {
         CHECK(mgmem_borrow_release_v1(original,original_view.lease)==MGMEM_OK);
         CHECK(mgmem_release_v1(original,original_handle)==MGMEM_OK);finish(original);
         CHECK(imported(bad_owned).poisoned==1 && snapshot(bad_owned).backing_bytes==64);
+        // [P1] Provider violating the no-nonnull-out-on-failure contract must poison without deallocating.
+        for (unsigned mode=0; mode<2; ++mode) {
+            struct UncertainProvider {
+                alignas(64) unsigned char storage[64]{};
+                bool throw_error=false;
+                std::atomic<unsigned> deallocations{0};
+                static mgmem_status allocate(void *p,uint64_t,uint64_t,void **out) {
+                    auto &self=*static_cast<UncertainProvider *>(p);
+                    *out=self.storage;
+                    if (self.throw_error) throw std::runtime_error("uncertain alloc throw");
+                    return MGMEM_OUT_OF_MEMORY;
+                }
+                static void deallocate(void *p,void *,uint64_t,uint64_t) { ++static_cast<UncertainProvider *>(p)->deallocations; }
+                static void retain(void *) {} static void release(void *) {}
+            };
+            static UncertainProvider uncertain[2];
+            uncertain[mode].throw_error=(mode==1);
+            mgmem_provider_v1 utable{sizeof(utable),MGMEM_ABI_MAJOR,MGMEM_ABI_MINOR,0,&uncertain[mode],
+                UncertainProvider::allocate,UncertainProvider::deallocate,UncertainProvider::retain,UncertainProvider::release};
+            auto uopts=options();uopts.provider=&utable;mgmem_domain *ud=nullptr;
+            CHECK(mgmem_domain_create_v1(&uopts,&ud)==MGMEM_OK);
+            mgmem_handle_v1 uh{};
+            CHECK(mgmem_allocate_v1(ud,64,64,&uh)==MGMEM_PROVIDER_ERROR && uh.id==0);
+            CHECK(uncertain[mode].deallocations==0 && imported(ud).poisoned==1 && snapshot(ud).backing_bytes==64);
+            CHECK(mgmem_domain_begin_close_v1(ud)==MGMEM_OK && mgmem_domain_collect_v1(ud)==MGMEM_PROVIDER_ERROR);
+            CHECK(mgmem_domain_drain_v1(ud,0)==MGMEM_PROVIDER_ERROR && mgmem_domain_destroy_v1(ud)==MGMEM_BUSY);
+        }
+        // Throwing provider deallocate on normal release and on close-race rollback must poison and never retry.
+        for (unsigned rollback=0; rollback<2; ++rollback) {
+            struct ThrowingFreeProvider {
+                alignas(64) unsigned char storage[64]{};
+                std::mutex mutex;std::condition_variable changed;
+                bool block=false,entered=false,proceed=false;
+                std::atomic<unsigned> deallocations{0};
+                static mgmem_status allocate(void *p,uint64_t,uint64_t,void **out) {
+                    auto &self=*static_cast<ThrowingFreeProvider *>(p);
+                    if (self.block) {
+                        std::unique_lock<std::mutex> lock(self.mutex);
+                        self.entered=true;self.changed.notify_all();
+                        self.changed.wait(lock,[&]{return self.proceed;});
+                    }
+                    *out=self.storage;return MGMEM_OK;
+                }
+                static void deallocate(void *p,void *,uint64_t,uint64_t) {
+                    ++static_cast<ThrowingFreeProvider *>(p)->deallocations;
+                    throw std::runtime_error("injected deallocate throw");
+                }
+                static void retain(void *) {} static void release(void *) {}
+            };
+            static ThrowingFreeProvider tf[2];
+            tf[rollback].block=(rollback==1);
+            mgmem_provider_v1 ftable{sizeof(ftable),MGMEM_ABI_MAJOR,MGMEM_ABI_MINOR,0,&tf[rollback],
+                ThrowingFreeProvider::allocate,ThrowingFreeProvider::deallocate,ThrowingFreeProvider::retain,ThrowingFreeProvider::release};
+            auto fopts=options();fopts.provider=&ftable;mgmem_domain *fd=nullptr;
+            CHECK(mgmem_domain_create_v1(&fopts,&fd)==MGMEM_OK);
+            mgmem_handle_v1 fh{};
+            if (!rollback) {
+                CHECK(mgmem_allocate_v1(fd,64,64,&fh)==MGMEM_OK);
+                CHECK(mgmem_release_v1(fd,fh)==MGMEM_PROVIDER_ERROR);
+                CHECK(mgmem_release_v1(fd,fh)==MGMEM_STALE_HANDLE);
+            } else {
+                mgmem_status ast=MGMEM_OK;
+                std::thread worker([&]{ast=mgmem_allocate_v1(fd,64,64,&fh);});
+                {std::unique_lock<std::mutex> lock(tf[rollback].mutex);
+                 CHECK(tf[rollback].changed.wait_for(lock,std::chrono::seconds(5),[&]{return tf[rollback].entered;}));}
+                CHECK(mgmem_domain_begin_close_v1(fd)==MGMEM_OK);
+                {std::lock_guard<std::mutex> lock(tf[rollback].mutex);tf[rollback].proceed=true;tf[rollback].changed.notify_all();}
+                worker.join();
+                CHECK(ast==MGMEM_PROVIDER_ERROR && fh.id==0);
+            }
+            CHECK(tf[rollback].deallocations==1 && imported(fd).poisoned==1 && snapshot(fd).backing_bytes==64 && snapshot(fd).reserved_bytes==0);
+            CHECK(mgmem_domain_begin_close_v1(fd)==MGMEM_OK && mgmem_domain_collect_v1(fd)==MGMEM_PROVIDER_ERROR);
+            CHECK(mgmem_domain_destroy_v1(fd)==MGMEM_BUSY);
+        }
+        // ARENA plain import release throwing and ARENA checked import retain throwing must both poison.
+        // Use dedicated static buffers so malloc cannot return an address still occupied by bad_owned's ghost claim.
+        alignas(64) static unsigned char arena_rel_bytes[64]{};
+        alignas(64) static unsigned char arena_ret_bytes[64]{};
+        static Owner arena_rel_owner;
+        auto *arena_rel=make(MGMEM_ARENA);auto ar_desc=arena_rel_owner.table();
+        ar_desc.data=arena_rel_bytes;ar_desc.capacity_bytes=sizeof(arena_rel_bytes);
+        mgmem_handle_v1 ar_h{};
+        CHECK(mgmem_import_external_arena_v1(arena_rel,&ar_desc,&ar_h)==MGMEM_OK);
+        arena_rel_owner.throw_release=true;
+        CHECK(mgmem_release_v1(arena_rel,ar_h)==MGMEM_PROVIDER_ERROR && arena_rel_owner.releases==1);
+        CHECK(imported(arena_rel).poisoned==1 && imported(arena_rel).external_backing_bytes==64 && snapshot(arena_rel).backing_bytes==64);
+        CHECK(mgmem_domain_begin_close_v1(arena_rel)==MGMEM_OK && mgmem_domain_collect_v1(arena_rel)==MGMEM_PROVIDER_ERROR);
+        CHECK(mgmem_domain_destroy_v1(arena_rel)==MGMEM_BUSY);
+        static Owner arena_ret_owner;arena_ret_owner.throw_retain=true;
+        auto *arena_ret=make(MGMEM_ARENA);auto arc_src=arena_ret_owner.table();
+        mgmem_external_buffer_checked_v1 arc_desc{sizeof(arc_desc),arc_src.abi_major,arc_src.abi_minor,arc_src.required_flags,
+            arena_ret_bytes,sizeof(arena_ret_bytes),arc_src.alignment,arc_src.external_id,arc_src.access,arc_src.reserved,
+            arc_src.context,arc_src.retain,[](void *p)->mgmem_status{Owner::release(p);return MGMEM_OK;},arc_src.managing_runtime_origin};
+        mgmem_handle_v1 arc_h{};
+        CHECK(mgmem_import_external_arena_checked_v1(arena_ret,&arc_desc,&arc_h)==MGMEM_PROVIDER_ERROR && arc_h.id==0);
+        CHECK(arena_ret_owner.releases==0 && imported(arena_ret).poisoned==1 && imported(arena_ret).external_backing_bytes==64 && snapshot(arena_ret).backing_bytes==64);
+        CHECK(mgmem_domain_begin_close_v1(arena_ret)==MGMEM_OK && mgmem_domain_collect_v1(arena_ret)==MGMEM_PROVIDER_ERROR);
+        CHECK(mgmem_domain_destroy_v1(arena_ret)==MGMEM_BUSY);
         std::printf("{\"suite\":\"mgmem-import-poison\",\"case\":\"provider_alias_external_and_owned\",\"status\":\"PASS\"}\n");std::fflush(stdout);std::_Exit(0);
     }
     CHECK(mgmem_domain_begin_close_v1(d)==MGMEM_OK && mgmem_domain_collect_v1(d)==MGMEM_PROVIDER_ERROR);

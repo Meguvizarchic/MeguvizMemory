@@ -114,5 +114,67 @@ public final class ManagedMemoryDomainPlainJvmTest {
         while (d.state() != ManagedMemoryDomain.CLOSED && System.nanoTime() - until < 0) Thread.sleep(2);
         if (d.state() != ManagedMemoryDomain.CLOSED) throw new AssertionError("read-view domain close");
         d.forgetClosed();
+        checkStagingBoundariesAndPostClose();
+    }
+
+    private static void checkStagingBoundariesAndPostClose() throws Exception {
+        int maxWrite = NativeMemoryLease.MAX_WRITE_BYTES;
+        ManagedMemoryDomain d = ManagedMemoryDomain.system(maxWrite * 2L);
+        ManagedMemoryDomain.Allocation owner = d.allocate(maxWrite + 1L, 8);
+        ManagedMemoryDomain.Lease writer = owner.borrowWrite();
+        byte[] b1024 = new byte[1024];
+        byte[] b1025 = new byte[1025];
+        Arrays.fill(b1024, (byte) 0x21);
+        Arrays.fill(b1025, (byte) 0x42);
+        writer.write(0, b1024, 0, b1024.length);
+        writer.write(1024, b1025, 0, b1025.length);
+        byte[] bMax = new byte[maxWrite];
+        bMax[0] = 0x11;
+        bMax[maxWrite - 1] = 0x77;
+        writer.write(1, bMax, 0, maxWrite);
+        byte[] check = new byte[2];
+        writer.read(1, check, 0, 1);
+        writer.read(maxWrite, check, 1, 1);
+        if (check[0] != 0x11 || check[1] != 0x77) throw new AssertionError("max write boundary");
+        try {
+            writer.write(0, new byte[maxWrite + 1], 0, maxWrite + 1);
+            throw new AssertionError("oversized write admitted");
+        } catch (IllegalArgumentException expected) { }
+        // Backward overlapping self-copy.
+        byte[] seq = {0, 1, 2, 3, 4, 5, 6, 7};
+        writer.write(0, seq, 0, seq.length);
+        writer.copyTo(writer, 2, 0, 6);
+        byte[] out = new byte[8];
+        writer.read(0, out, 0, 8);
+        if (!Arrays.equals(out, new byte[]{2, 3, 4, 5, 6, 7, 6, 7}))
+            throw new AssertionError("backward self-copy mismatch");
+        writer.close();
+        try { writer.read(0, out, 0, 1); throw new AssertionError("closed lease read"); }
+        catch (IllegalStateException expected) { }
+        try { writer.write(0, out, 0, 1); throw new AssertionError("closed lease write"); }
+        catch (IllegalStateException expected) { }
+        try { writer.copyTo(writer, 0, 0, 1); throw new AssertionError("closed lease copyTo"); }
+        catch (IllegalStateException expected) { }
+        try { writer.withDirectBuffer(b -> { }); throw new AssertionError("closed lease direct buffer"); }
+        catch (IllegalStateException expected) { }
+        ManagedMemoryDomain.Lease reader = owner.borrowRead(0, 8);
+        try { reader.write(0, out, 0, 1); throw new AssertionError("read-only lease write"); }
+        catch (IllegalStateException expected) { }
+        try { reader.copyTo(reader, 0, 0, 1); throw new AssertionError("read-only copyTo destination"); }
+        catch (IllegalStateException expected) { }
+        java.nio.ByteBuffer[] escaped = new java.nio.ByteBuffer[1];
+        try {
+            reader.withDirectBuffer(0, 4, b -> { escaped[0] = b; throw new RuntimeException("boom"); });
+            throw new AssertionError("exception lost");
+        } catch (RuntimeException expected) { }
+        if (escaped[0] == null || escaped[0].limit() != 0)
+            throw new AssertionError("escaped buffer not invalidated after exception");
+        reader.close();
+        owner.close();
+        d.beginClose();
+        long until = System.nanoTime() + 8_000_000_000L;
+        while (d.state() != ManagedMemoryDomain.CLOSED && System.nanoTime() - until < 0) Thread.sleep(2);
+        if (d.state() != ManagedMemoryDomain.CLOSED) throw new AssertionError("staging domain close");
+        d.forgetClosed();
     }
 }

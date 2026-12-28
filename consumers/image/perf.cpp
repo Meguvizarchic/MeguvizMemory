@@ -7,6 +7,8 @@
 // Part I of LICENSE. Part I controls absolutely over Part II.
 
 #include <mgmem/mgmem.h>
+#include "image_common.hpp"
+#include "trace_sha256.hpp"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -29,92 +31,13 @@
 
 namespace {
 using u64 = uint64_t;
-void require(bool condition, const char *message) { if (!condition) throw std::runtime_error(message); }
+using mgmem_image_common::json_quote;
+using mgmem_image_common::multiply;
+using mgmem_image_common::number;
+using mgmem_image_common::require;
+using mgmem_image_common::token;
 void check(mgmem_status status) {
     if (status != MGMEM_OK) throw std::runtime_error("Memory status " + std::to_string(status));
-}
-u64 number(const std::string &text) {
-    require(!text.empty(), "empty number");
-    u64 value = 0;
-    for (char c : text) {
-        require(c >= '0' && c <= '9', "invalid number");
-        const unsigned digit = static_cast<unsigned>(c - '0');
-        require(value <= (UINT64_MAX - digit) / 10, "number overflow");
-        value = value * 10 + digit;
-    }
-    return value;
-}
-u64 multiply(u64 a, u64 b) { require(!b || a <= UINT64_MAX / b, "size overflow"); return a*b; }
-std::string json_string(const std::string &value) {
-    std::string result = "\"";
-    for (unsigned char c : value) {
-        if (c == '\\' || c == '"') { result += '\\'; result += static_cast<char>(c); }
-        else if (c >= 32 && c < 127) result += static_cast<char>(c);
-        else result += '?';
-    }
-    return result + '"';
-}
-// Scalar SHA-256 for file identity only; all hashing is before the timed task.
-// SHA constants and operations are the public algorithm, not a new dependency.
-uint32_t rotate(uint32_t x, unsigned n) { return (x >> n) | (x << (32-n)); }
-std::string sha256(const std::vector<uint8_t> &data) {
-    constexpr uint32_t k[64] = {
-        0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
-        0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
-        0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
-        0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
-        0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
-        0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
-        0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
-        0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2};
-    std::array<uint32_t,8> h{0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19};
-    auto block = [&](const uint8_t *p) {
-        std::array<uint32_t,64> w{};
-        for (size_t i=0; i<16; ++i) w[i]=(uint32_t(p[4*i])<<24)|(uint32_t(p[4*i+1])<<16)|(uint32_t(p[4*i+2])<<8)|p[4*i+3];
-        for (size_t i=16; i<64; ++i) {
-            const uint32_t a=rotate(w[i-15],7)^rotate(w[i-15],18)^(w[i-15]>>3);
-            const uint32_t b=rotate(w[i-2],17)^rotate(w[i-2],19)^(w[i-2]>>10);
-            w[i]=w[i-16]+a+w[i-7]+b;
-        }
-        uint32_t a=h[0],b=h[1],c=h[2],d=h[3],e=h[4],f=h[5],g=h[6],v=h[7];
-        for (size_t i=0; i<64; ++i) {
-            const uint32_t s1=rotate(e,6)^rotate(e,11)^rotate(e,25);
-            const uint32_t t1=v+s1+((e&f)^((~e)&g))+k[i]+w[i];
-            const uint32_t s0=rotate(a,2)^rotate(a,13)^rotate(a,22);
-            const uint32_t t2=s0+((a&b)^(a&c)^(b&c));
-            v=g; g=f; f=e; e=d+t1; d=c; c=b; b=a; a=t1+t2;
-        }
-        h[0]+=a;h[1]+=b;h[2]+=c;h[3]+=d;h[4]+=e;h[5]+=f;h[6]+=g;h[7]+=v;
-    };
-    size_t offset=0;
-    while (data.size()-offset>=64) { block(data.data()+offset); offset+=64; }
-    std::array<uint8_t,128> tail{};
-    const size_t left=data.size()-offset, padded=left<56?64:128;
-    std::copy(data.begin()+static_cast<ptrdiff_t>(offset),data.end(),tail.begin());
-    tail[left]=0x80;
-    const u64 bits=static_cast<u64>(data.size())*8;
-    for (size_t i=0;i<8;++i) tail[padded-1-i]=static_cast<uint8_t>(bits>>(8*i));
-    block(tail.data()); if (padded==128) block(tail.data()+64);
-    constexpr char hex[]="0123456789abcdef";
-    std::string result; result.reserve(64);
-    for (uint32_t word:h) for (int i=7;i>=0;--i) result+=hex[(word>>(4*i))&15];
-    return result;
-}
-bool whitespace(uint8_t c) { return c==' ' || c=='\t' || c=='\r' || c=='\n'; }
-std::string token(const std::vector<uint8_t> &bytes, size_t &offset) {
-    while (offset<bytes.size()) {
-        if (bytes[offset]=='#') { while(offset<bytes.size() && bytes[offset]!='\n') ++offset; }
-        else if (whitespace(bytes[offset])) ++offset;
-        else break;
-    }
-    std::string result;
-    while(offset<bytes.size() && !whitespace(bytes[offset])) {
-        require(result.size()<32,"oversized PPM token"); result+=static_cast<char>(bytes[offset++]);
-    }
-    require(!result.empty() && offset<bytes.size(),"truncated PPM header");
-    const uint8_t delimiter=bytes[offset++];
-    if (delimiter=='\r' && offset<bytes.size() && bytes[offset]=='\n') ++offset;
-    return result;
 }
 void select_cpu(int cpu) {
     if (cpu<0) return;
@@ -282,7 +205,7 @@ int main(int argc,char **argv) {
         require(width && height && number(token(source,offset))==255,"expected nonempty RGB8");
         pixels=multiply(width,height); rgb_bytes=multiply(pixels,3);
         require(pixels<=8*1024*1024 && offset<=source.size() && source.size()-offset==rgb_bytes,"truncated input or trailing bytes");
-        capacity=source.capacity(); source_hash=sha256(source);
+        capacity=source.capacity(); source_hash=image_trace::sha256_hex(source.data(), source.size());
         const std::array<u64,3> sizes{rgb_bytes,layout=="ring"?multiply(std::min<u64>(height,3),width):pixels,pixels};
         payload=sizes[0]+sizes[1]+sizes[2];
         cpu_before=current_cpu(); start=std::chrono::steady_clock::now(); started=true;
@@ -329,9 +252,9 @@ int main(int argc,char **argv) {
     const bool success=failure.empty(), diagnostic=fault || !output_path.empty();
     const u64 calls=provider=="direct"?workspace.direct_allocations:workspace.before_cleanup.provider_allocation_count;
     std::cout<<"{\"schema_version\":2,\"workload\":\"image_workspace_complete_owner_v2\",\"case\":\""<<(fault?"worker-failure":"normal")
-        <<"\",\"success\":"<<(success?"true":"false")<<",\"variant\":"<<json_string(variant(provider,layout))
-        <<",\"provider\":"<<json_string(provider)<<",\"layout\":"<<json_string(layout)<<",\"diagnostic\":"<<(diagnostic?"true":"false")
-        <<",\"phases\":null,\"source_sha256\":"<<json_string(source_hash)<<",\"input_bytes\":"<<file_bytes
+        <<"\",\"success\":"<<(success?"true":"false")<<",\"variant\":"<<json_quote(variant(provider,layout))
+        <<",\"provider\":"<<json_quote(provider)<<",\"layout\":"<<json_quote(layout)<<",\"diagnostic\":"<<(diagnostic?"true":"false")
+        <<",\"phases\":null,\"source_sha256\":"<<json_quote(source_hash)<<",\"input_bytes\":"<<file_bytes
         <<",\"width\":"<<width<<",\"height\":"<<height<<",\"frames\":"<<frames<<",\"completed_frames\":"<<completed
         <<",\"result_checksum\":"<<sum<<",\"output_hash_fnv64\":"<<hash<<",\"gray_conversions\":"<<converted<<",\"total_ns\":"<<total_ns
         <<",\"logical_requested_bytes\":"<<payload<<",\"unique_owned_backing_peak_bytes\":"<<workspace.peak
@@ -343,7 +266,7 @@ int main(int argc,char **argv) {
         <<",\"arena_used_bytes\":null,\"input_backing_padding_bytes\":null,\"memory_metadata_bytes\":null,\"rss_pss_bytes\":null,\"energy\":null"
         <<",\"source_final_released\":"<<(source_released?"true":"false")<<",\"lease_final_correct\":"<<(workspace.closed && workspace.cleanup_ok?"true":"false")
         <<",\"closed_backing_bytes\":"<<(workspace.domain?workspace.final.backing_bytes:workspace.direct_backing)
-        <<",\"final_resource_state\":"<<json_string(workspace.closed && workspace.cleanup_ok?"CLOSED_ZERO":"UNKNOWN")
-        <<",\"cpu_requested\":"<<cpu<<",\"cpu_before\":"<<cpu_before<<",\"cpu_after\":"<<cpu_after<<",\"failure_reason\":"<<json_string(failure)<<"}\n";
+        <<",\"final_resource_state\":"<<json_quote(workspace.closed && workspace.cleanup_ok?"CLOSED_ZERO":"UNKNOWN")
+        <<",\"cpu_requested\":"<<cpu<<",\"cpu_before\":"<<cpu_before<<",\"cpu_after\":"<<cpu_after<<",\"failure_reason\":"<<json_quote(failure)<<"}\n";
     return success?0:1;
 }

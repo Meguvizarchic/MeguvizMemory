@@ -17,8 +17,8 @@ import prepare
 import prepare_consumer
 
 ROOT = prepare.ROOT
-PAIRED_SHA = '1b156fc937b05a04e2c772c876ede193a05d0d1340a93d65301f7a202c37b577'
-PAIRED_BYTES = 26574
+PAIRED_SHA = '2e50e88deffd6b702440752fb28c1c5fe7aa49412235e2a9aed7d12c008c82f0'
+PAIRED_BYTES = 26955
 COMPONENTS = ('consumer_trace.hpp', 'consumer_trace.cpp', 'trace_runtime.hpp', 'paired_consumer.cmake', 'paired/CMakeLists.txt')
 
 

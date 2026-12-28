@@ -29,7 +29,7 @@ public final class ManagedPressureBackend implements MemoryPressureAdapter.Backe
         if (level < ManagedMemoryDomain.Pressure.NORMAL || level > ManagedMemoryDomain.Pressure.CRITICAL) status = 1;
         else try {
             long result = pressure.submit(level);
-            status = result > 0 ? 0 : result == 0 ? 9 : (int)-result;
+            status = result > 0 ? 0 : (result < 0 && result >= -Integer.MAX_VALUE) ? (int)-result : 9;
         } catch (ManagedMemoryDomain.ManagedException error) {
             status = error.status() > 0 ? error.status() : 9;
         } catch (RuntimeException error) {

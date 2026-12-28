@@ -7,6 +7,7 @@
 // Part I of LICENSE. Part I controls absolutely over Part II.
 
 #include <mgmem/compute_host_bridge.h>
+#include "../../common/compute_status.hpp"
 
 #include <atomic>
 #include <new>
@@ -14,6 +15,7 @@
 namespace {
 struct Context {
     std::atomic<unsigned> references{1};
+    std::atomic<bool> retained{false};
     mgmem_domain *domain;
     mgmem_borrow_v1 view{};
     mgmem_compute_host_error_fn on_error;
@@ -21,7 +23,9 @@ struct Context {
 };
 
 void retain(void *opaque) noexcept {
-    static_cast<Context *>(opaque)->references.fetch_add(1, std::memory_order_relaxed);
+    auto *context = static_cast<Context *>(opaque);
+    context->references.fetch_add(1, std::memory_order_relaxed);
+    context->retained.store(true, std::memory_order_release);
 }
 
 mgmem_status release_context(void *opaque) noexcept {
@@ -37,18 +41,6 @@ mgmem_status release_context(void *opaque) noexcept {
 }
 
 void release(void *opaque) noexcept { (void)release_context(opaque); }
-
-mgmem_status translate(MgcStatus status) noexcept {
-    switch (status) {
-    case MGC_SUCCESS: return MGMEM_OK;
-    case MGC_INVALID_ARGUMENT: return MGMEM_INVALID_ARGUMENT;
-    case MGC_BUSY: case MGC_BACKPRESSURE: return MGMEM_BUSY;
-    case MGC_OUT_OF_MEMORY: return MGMEM_OUT_OF_MEMORY;
-    case MGC_TIMEOUT: return MGMEM_TIMEOUT;
-    case MGC_UNSUPPORTED_ABI: case MGC_UNSUPPORTED_CAPABILITY: return MGMEM_UNSUPPORTED;
-    default: return MGMEM_PROVIDER_ERROR;
-    }
-}
 }
 
 extern "C" mgmem_status mgmem_compute_create_host_resource_v1(
@@ -60,9 +52,10 @@ extern "C" mgmem_status mgmem_compute_create_host_resource_v1(
     if (out) *out = nullptr;
     if (!domain || !compute || !desc || !on_error || !out || !out_compute_status ||
         (access != MGC_ACCESS_READ && access != MGC_ACCESS_WRITE) ||
-        desc->header.struct_size < sizeof(MgcResourceDesc) || !desc->capacity_bytes || desc->usage != 0)
+        !mgmem_detail::valid_compute_header(desc->header, sizeof(MgcResourceDesc)) ||
+        !desc->capacity_bytes || desc->usage != 0)
         return MGMEM_INVALID_ARGUMENT;
-    auto *context = new (std::nothrow) Context{{1}, domain, {}, on_error, error_context};
+    auto *context = new (std::nothrow) Context{{1}, {false}, domain, {}, on_error, error_context};
     if (!context) return MGMEM_OUT_OF_MEMORY;
     auto status = mgmem_borrow_acquire_v1(domain, allocation, offset, desc->capacity_bytes,
         access == MGC_ACCESS_READ ? MGMEM_READ : MGMEM_WRITE, &context->view);
@@ -80,7 +73,19 @@ extern "C" mgmem_status mgmem_compute_create_host_resource_v1(
     backing.release = release;
     const auto result = mgc_resource_import_host_v1(compute, desc, &backing, out);
     *out_compute_status = result;
+    if (result != MGC_SUCCESS) *out = nullptr;
+    const bool imported = result == MGC_SUCCESS && *out != nullptr &&
+        context->retained.load(std::memory_order_acquire);
+    if (result == MGC_SUCCESS && !imported) {
+        if (*out) {
+            context->references.fetch_add(1, std::memory_order_relaxed);
+            mgc_resource_release(*out);
+            *out = nullptr;
+        }
+        status = release_context(context);
+        return status != MGMEM_OK ? status : MGMEM_PROVIDER_ERROR;
+    }
     status = release_context(context);
     if (status != MGMEM_OK) return status;
-    return translate(result);
+    return mgmem_detail::translate_compute_status(result);
 }

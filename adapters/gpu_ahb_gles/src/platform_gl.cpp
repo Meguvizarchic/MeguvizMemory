@@ -12,6 +12,8 @@
 #include <GLES3/gl3.h>
 #include <GLES2/gl2ext.h>
 #include <atomic>
+#include <climits>
+#include <cstddef>
 #include <cstring>
 #include <limits>
 #include <new>
@@ -35,6 +37,38 @@ struct mgmem_upload_platform {
 };
 
 namespace {
+struct PlatformPool {
+    mgmem_upload_platform *slots[4]{};
+    std::size_t count = 0;
+    ~PlatformPool() noexcept {
+        for (std::size_t i = 0; i < count; ++i) delete slots[i];
+    }
+};
+PlatformPool &platform_pool() noexcept {
+    thread_local PlatformPool pool;
+    return pool;
+}
+mgmem_upload_platform *acquire_platform() noexcept {
+    auto &pool = platform_pool();
+    if (pool.count) {
+        auto *p = pool.slots[--pool.count];
+        *p = mgmem_upload_platform{};
+        return p;
+    }
+    return new (std::nothrow) mgmem_upload_platform{};
+}
+void recycle_platform(mgmem_upload_platform *p) noexcept {
+    if (!p) return;
+    if (!p->texture && p->image == EGL_NO_IMAGE_KHR && p->fence == EGL_NO_SYNC_KHR) {
+        auto &pool = platform_pool();
+        if (pool.count < 4) {
+            *p = mgmem_upload_platform{};
+            pool.slots[pool.count++] = p;
+            return;
+        }
+    }
+    delete p;
+}
 #if defined(MGMEM_AHB_GLES_TESTING)
 extern "C" uint64_t mgmem_ahb_test_thread_token() noexcept;
 uint64_t thread_token() noexcept { return mgmem_ahb_test_thread_token(); }
@@ -154,10 +188,16 @@ mgmem_status mgmem_upload_platform_open(mgmem_upload_platform **out, int32_t *de
         !has_extension(egl_ext, "EGL_KHR_fence_sync") ||
         !has_extension(egl_ext, "EGL_ANDROID_native_fence_sync") ||
         !has_extension(gl_ext, "GL_OES_EGL_image")) return MGMEM_UNSUPPORTED;
-    auto *p = new (std::nothrow) mgmem_upload_platform{};
+    auto *p = acquire_platform();
     if (!p) return MGMEM_OUT_OF_MEMORY;
     p->display = display; p->context = context; p->thread = std::this_thread::get_id(); p->thread_token = token;
-#define LOAD(field, type, name) p->field = reinterpret_cast<type>(eglGetProcAddress(name))
+    bool loaded = true;
+#define LOAD(field, type, name) do { \
+    if (loaded) { \
+        p->field = reinterpret_cast<type>(eglGetProcAddress(name)); \
+        if (!egl_clean(detail) || !p->field) loaded = false; \
+    } \
+} while (0)
     LOAD(client, PFNEGLGETNATIVECLIENTBUFFERANDROIDPROC, "eglGetNativeClientBufferANDROID");
     LOAD(create_image, PFNEGLCREATEIMAGEKHRPROC, "eglCreateImageKHR");
     LOAD(destroy_image, PFNEGLDESTROYIMAGEKHRPROC, "eglDestroyImageKHR");
@@ -166,9 +206,8 @@ mgmem_status mgmem_upload_platform_open(mgmem_upload_platform **out, int32_t *de
     LOAD(destroy_sync, PFNEGLDESTROYSYNCKHRPROC, "eglDestroySyncKHR");
     LOAD(dup_fence, PFNEGLDUPNATIVEFENCEFDANDROIDPROC, "eglDupNativeFenceFDANDROID");
 #undef LOAD
-    if (!egl_clean(detail) || !p->client || !p->create_image || !p->destroy_image ||
-        !p->target_image || !p->create_sync || !p->destroy_sync || !p->dup_fence) {
-        delete p; return MGMEM_UNSUPPORTED;
+    if (!loaded) {
+        recycle_platform(p); return MGMEM_UNSUPPORTED;
     }
     *out = p;
     return MGMEM_OK;
@@ -176,11 +215,18 @@ mgmem_status mgmem_upload_platform_open(mgmem_upload_platform **out, int32_t *de
 
 mgmem_status mgmem_upload_platform_write(mgmem_upload_platform *p, const mgmem_gpu_ahb_view &view,
     uint64_t source_stride, int32_t *detail) noexcept {
-    if (!p || !detail || !view.buffer || !view.data || !current(p)) return MGMEM_PROVIDER_ERROR;
-    *detail = 0;
+    if (detail) *detail = 0;
+    if (!p || !detail || !view.buffer || !view.data || !current(p) ||
+        !view.width || !view.height || view.width > INT_MAX || view.height > INT_MAX ||
+        source_stride % 4 || source_stride / 4 > INT_MAX ||
+        source_stride < uint64_t(view.width) * 4)
+        return MGMEM_PROVIDER_ERROR;
     if (!egl_clean(detail) || !gl_clean(detail)) return MGMEM_PROVIDER_ERROR;
     State previous{};
     if (!previous.snapshot(p, detail)) return MGMEM_PROVIDER_ERROR;
+    if (previous.alignment != 1 && previous.alignment != 2 &&
+        previous.alignment != 4 && previous.alignment != 8)
+        return MGMEM_PROVIDER_ERROR;
     State upload{};
     // GLES unpack alignment is 1, 2, 4 or 8. Keep it only when both the
     // source address and row stride meet the current alignment.
@@ -226,8 +272,9 @@ mgmem_status mgmem_upload_platform_write(mgmem_upload_platform *p, const mgmem_g
 }
 
 mgmem_status mgmem_upload_platform_fence(mgmem_upload_platform *p, int *fd, int32_t *detail) noexcept {
+    if (fd) *fd = -1;
+    if (detail) *detail = 0;
     if (!p || !fd || !detail || !current(p)) return MGMEM_PROVIDER_ERROR;
-    *fd = -1; *detail = 0;
     if (!egl_clean(detail) || !gl_clean(detail)) return MGMEM_PROVIDER_ERROR;
     p->fence = p->create_sync(p->display, EGL_SYNC_NATIVE_FENCE_ANDROID, nullptr);
     if (p->fence == EGL_NO_SYNC_KHR || !egl_clean(detail) || !current(p)) return MGMEM_PROVIDER_ERROR;
@@ -240,9 +287,9 @@ mgmem_status mgmem_upload_platform_fence(mgmem_upload_platform *p, int *fd, int3
 }
 
 mgmem_status mgmem_upload_platform_cleanup(mgmem_upload_platform *p, int32_t *detail) noexcept {
+    if (detail) *detail = 0;
     if (!p || !detail) return MGMEM_INVALID_ARGUMENT;
     if (!current(p)) return MGMEM_BUSY;
-    *detail = 0;
     if (!egl_clean(detail)) return *detail == EGL_CONTEXT_LOST ? MGMEM_PROVIDER_ERROR : MGMEM_BUSY;
     if (!gl_clean(detail)) return fatal_gl(*detail) ? MGMEM_PROVIDER_ERROR : MGMEM_BUSY;
     if (p->texture) {
@@ -261,4 +308,4 @@ mgmem_status mgmem_upload_platform_cleanup(mgmem_upload_platform *p, int32_t *de
     return MGMEM_OK;
 }
 
-void mgmem_upload_platform_discard(mgmem_upload_platform *p) noexcept { delete p; }
+void mgmem_upload_platform_discard(mgmem_upload_platform *p) noexcept { recycle_platform(p); }

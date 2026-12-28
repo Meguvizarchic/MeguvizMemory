@@ -80,6 +80,7 @@ public final class ManagedMemoryDomain implements AutoCloseable {
     }
 
     public static final class ManagedException extends IllegalStateException {
+        private static final long serialVersionUID = 1L;
         private final int status;
         private ManagedException(String operation, long status) {
             super(operation + " failed: " + status);
@@ -90,6 +91,10 @@ public final class ManagedMemoryDomain implements AutoCloseable {
 
     private static ManagedException failure(String operation, long status) {
         return new ManagedException(operation, status);
+    }
+
+    private static int negativeStatus(long value) {
+        return value < 0 && value >= -Integer.MAX_VALUE ? (int)-value : -1;
     }
 
     private static RuntimeException propagate(Throwable error) {
@@ -110,7 +115,7 @@ public final class ManagedMemoryDomain implements AutoCloseable {
     private void quarantineAfterUnknown(int status) {
         synchronized (this) {
             if (!javaQuarantined) {
-                javaFailure = status;
+                javaFailure = status > 0 ? status : -1;
                 recordJavaQuarantineSignal();
                 javaQuarantined = true;
             }
@@ -223,7 +228,7 @@ public final class ManagedMemoryDomain implements AutoCloseable {
         public static final int EVENT_QUEUED = 0, EVENT_APPLIED = 1, EVENT_FAILED = 2,
             EVENT_CANCELLED = 3, EVENT_EXPIRED = 4;
         private final ManagedMemoryDomain domain;
-        private long generation;
+        private volatile long generation;
         private Pressure(ManagedMemoryDomain domain) { this.domain = domain; }
 
         /** Positive ticket means queued, not applied; negative is -native status. */
@@ -254,7 +259,13 @@ public final class ManagedMemoryDomain implements AutoCloseable {
          * EXPIRED. An old binding cannot query a later generation. */
         public long[] eventResult(long ticket) {
             if (ticket <= 0) throw new IllegalArgumentException("positive ticket required");
-            return nativePressureResult(domain.token, generation, ticket);
+            synchronized (domain) {
+                if (domain.javaQuarantined || domain.forgotten) return null;
+            }
+            long[] result = nativePressureResult(domain.token, generation, ticket);
+            synchronized (domain) {
+                return domain.javaQuarantined || domain.forgotten ? null : result;
+            }
         }
         /** [state,appliedPressure,trimPending,lastTrimStatus,queueDepth,
          * countersSaturated,manualBudget,effectiveBudget,applySequence,
@@ -262,7 +273,15 @@ public final class ManagedMemoryDomain implements AutoCloseable {
          * trimAttempts,trimSuccesses,trimBusy,trimFailures,eventsCriticalBusy,
          * resultsEvicted]; null if unavailable,
          * -1 for an unsigned field outside Java long's range. */
-        public long[] snapshot() { return nativePressureSnapshot(domain.token, generation); }
+        public long[] snapshot() {
+            synchronized (domain) {
+                if (domain.javaQuarantined || domain.forgotten) return null;
+            }
+            long[] result = nativePressureSnapshot(domain.token, generation);
+            synchronized (domain) {
+                return domain.javaQuarantined || domain.forgotten ? null : result;
+            }
+        }
         public int state() {
             synchronized (domain) {
                 if (domain.javaQuarantined) return QUARANTINED;
@@ -362,7 +381,11 @@ public final class ManagedMemoryDomain implements AutoCloseable {
         synchronized (this) {
             if (javaQuarantined) throw failure("domain quarantined", javaFailure);
             if (javaReportsInFlight != 0) throw failure("managed operation still reporting", 6);
-            if (tokenDropped || forgetting) return;
+            if (tokenDropped) return;
+            if (forgetting) {
+                if (forgotten) return;
+                throw failure("forget domain in progress", 6);
+            }
             forgetting = true;
         }
         try {
@@ -417,7 +440,7 @@ public final class ManagedMemoryDomain implements AutoCloseable {
     public static final class Allocation implements AutoCloseable {
         private final ManagedMemoryDomain domain;
         private final long length;
-        private long token;
+        private volatile long token;
         private Allocation(ManagedMemoryDomain owner, long length) {
             domain = owner;
             this.length = length;
@@ -467,8 +490,9 @@ public final class ManagedMemoryDomain implements AutoCloseable {
                 try {
                         guard = nativeGuardEnter(domain.token);
                         if (guard <= 0) {
-                            domain.quarantineAfterUnknown((int)-guard);
-                            suppress(error, failure("cancel guard admission", -guard));
+                            int guardStatus = negativeStatus(guard);
+                            domain.quarantineAfterUnknown(guardStatus);
+                            suppress(error, failure("cancel guard admission", guardStatus));
                         } else {
                             int cancelled = nativeCancel(registration);
                             if (cancelled == 0) cancelFailed = false;
@@ -578,6 +602,10 @@ public final class ManagedMemoryDomain implements AutoCloseable {
                 throw new IllegalStateException("lease closing or closed");
             delegate.copyTo(destination.delegate, sourceOffset, destinationOffset, count);
         }
+        /** Stops admission once and releases the lease outside this monitor.
+         * Concurrent callers observing CLOSE_RELEASING return without admitting
+         * a second guard; verify closeState() == CLOSE_RELEASED if guard limits
+         * can cause a retryable pre-admission failure. */
         @Override public void close() {
             synchronized (this) {
                 if (delegate.inDirectBufferCallback())
@@ -602,7 +630,7 @@ public final class ManagedMemoryDomain implements AutoCloseable {
                     throw propagate(error);
                 }
                 if (guard <= 0) {
-                    int status = (int)-guard;
+                    int status = negativeStatus(guard);
                     if (status == STATUS_CLOSE_GUARD_LIMIT || status == 3 || status == 2) {
                         // Known failure before guard admission: no native release
                         // was attempted, so the same lease may be retried.
@@ -646,7 +674,9 @@ public final class ManagedMemoryDomain implements AutoCloseable {
                 }
                 if (counted) domain.leaveJavaReport();
                 // Publish retry admission last. This attempt must never observe a later close.
-                if (retryable) closeState = NativeMemoryLease.CLOSE_OPEN;
+                if (retryable) {
+                    synchronized (this) { closeState = NativeMemoryLease.CLOSE_OPEN; }
+                }
             }
         }
     }
